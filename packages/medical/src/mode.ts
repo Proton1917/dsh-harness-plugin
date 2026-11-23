@@ -49,7 +49,6 @@ function selectedRoute(agent: Agent): ModelSelection | undefined {
 /** Keep the Medical Agent Preset on its configured route without changing other presets. */
 export class MedicalModeCoordinator {
   private readonly original = new Map<Agent, ModelSelection | undefined>()
-  private readonly restoring = new Map<Agent, ModelSelection>()
 
   /** @param currentSettings - latest persisted medical settings. */
   constructor(
@@ -58,10 +57,9 @@ export class MedicalModeCoordinator {
     private readonly titles?: Pick<SessionTitleService, 'get' | 'rename'>,
   ) {}
 
-  /** Pin the route and deterministic title before a Medical-mode step enters the log. */
+  /** Assign a deterministic title before a Medical-mode step enters the log. */
   prepareStep(agent: Agent, messages: readonly Message[]): void {
     if (!isMedicalMode(agent, this.agentPresets)) return
-    this.sync(agent)
     if (this.titles === undefined || this.titles.get(agent.session)?.source.kind === 'user') return
     const text: string[] = []
     for (const message of messages) {
@@ -81,13 +79,11 @@ export class MedicalModeCoordinator {
       this.original.delete(agent)
       if (restore !== undefined && !sameRoute(selectedRoute(agent), restore)) {
         agent.session.append('model/selection', restore)
-        this.restoring.set(agent, restore)
       }
       return
     }
 
     const route = medicalRouteConfig(this.currentSettings())
-    this.restoring.delete(agent)
     if (!this.original.has(agent)) {
       const current = selectedRoute(agent)
       const fallback = agent.options.provider !== undefined && agent.options.model !== undefined
@@ -105,37 +101,24 @@ export class MedicalModeCoordinator {
     }
   }
 
-  /** Route every user turn in Medical mode through the configured route. */
+  /** Apply Medical-mode admission and use the selected adapter's output limit. */
   async routeRequest(agent: Agent, next: () => Promise<LlmCallConfig>): Promise<LlmCallConfig> {
     const resolved = await next()
-    if (!isMedicalMode(agent, this.agentPresets)) {
-      const restore = this.restoring.get(agent)
-      if (restore === undefined) return resolved
-      if (!sameRoute(selectedRoute(agent), restore) || sameRoute(resolved, restore)) {
-        this.restoring.delete(agent)
-        return resolved
-      }
-      // A pending selection is durable before the Host's last-used header changes.
-      const { reasoningEffort: _inheritedEffort, ...withoutInheritedEffort } = resolved
-      return { ...withoutInheritedEffort, ...restore }
-    }
-    const settings = this.currentSettings()
-    if (!settings.enabled) {
+    if (!isMedicalMode(agent, this.agentPresets)) return resolved
+    if (!this.currentSettings().enabled) {
       throw new Error('医学模式当前已关闭，请在设置中启用“医学病例分析”。')
     }
     const { maxTokens: _inheritedMaxTokens, ...withoutInheritedMaxTokens } = resolved
-    return { ...withoutInheritedMaxTokens, ...medicalRouteConfig(settings) }
+    return withoutInheritedMaxTokens
   }
 
   /** Release bookkeeping when an Agent leaves the live registry. */
   disposeAgent(agent: Agent): void {
     this.original.delete(agent)
-    this.restoring.delete(agent)
   }
 
   /** Release every retained Agent reference during plugin teardown. */
   dispose(): void {
     this.original.clear()
-    this.restoring.clear()
   }
 }

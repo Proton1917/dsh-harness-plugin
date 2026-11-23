@@ -55,6 +55,7 @@ export function apply(ctx: Context, config: Config): void {
     ctx.sessionTitle,
   )
   ctx.on('agent/request', ({ agent }, next) => medicalMode.routeRequest(agent, next))
+  ctx.on('agent/inbox/claimed', ({ agent }) => { medicalMode.sync(agent) })
   ctx.on('agent/pre-step', ({ agent, step, messages }, next) => {
     if (step === 1) medicalMode.prepareStep(agent, messages)
     return next()
