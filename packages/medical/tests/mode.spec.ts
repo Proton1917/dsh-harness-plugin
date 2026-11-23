@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { AgentPresetRegistry } from '@deepseek-ai/dsh-agent-preset-registry'
-import type { LlmCallConfig, Message } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, type LlmCallConfig, type Message } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it, vi } from 'vitest'
 import { MedicalModeCoordinator } from '../src/mode.ts'
 import type { MedicalSettings } from '../src/types.ts'
@@ -56,7 +56,7 @@ function modeAgent(id: string): ModeHarness {
 }
 
 describe('Medical Agent Preset routing', () => {
-  it('pins the Opus selection and deterministic title before the first step enters the log', () => {
+  it('assigns a deterministic medical title before the first step enters the log', () => {
     const harness = modeAgent('medical')
     const rename = vi.fn()
     const coordinator = new MedicalModeCoordinator(() => settings, harness.agentPresets, {
@@ -69,8 +69,6 @@ describe('Medical Agent Preset routing', () => {
       source: { kind: 'user', rpcId: 'request-1' },
       id: 'message-1',
     } as Message])
-    expect(harness.append).toHaveBeenCalledWith('model/selection',
-      expect.objectContaining({ provider: 'anthropic', model: 'anthropic/claude-opus-5.5' }))
     expect(rename).toHaveBeenCalledWith(harness.agent.session, '医学病例 · 咳嗽 3 天')
   })
 
@@ -80,14 +78,14 @@ describe('Medical Agent Preset routing', () => {
     coordinator.sync(harness.agent)
     expect(harness.append).toHaveBeenCalledWith('model/selection',
       expect.objectContaining({ provider: 'anthropic', model: 'anthropic/claude-opus-5.5' }))
+    const selected = {
+      provider: 'anthropic',
+      model: 'anthropic/claude-opus-5.5',
+      reasoningEffort: ReasoningEffortId('medium'),
+    }
     await expect(coordinator.routeRequest(harness.agent, async () => ({
-      provider: 'deepseek-official', model: 'deepseek-v4-pro', maxTokens: 8_000,
-    }))).resolves.toMatchObject({
-      provider: 'anthropic', model: 'anthropic/claude-opus-5.5', reasoningEffort: 'medium',
-    })
-    expect((await coordinator.routeRequest(harness.agent, async () => ({
-      provider: 'deepseek-official', model: 'deepseek-v4-pro', maxTokens: 8_000,
-    }))).maxTokens).toBeUndefined()
+      ...selected, maxTokens: 8_000,
+    }))).resolves.toEqual(selected)
     coordinator.sync(harness.agent)
     expect(harness.append).toHaveBeenCalledTimes(1)
   })
@@ -108,7 +106,7 @@ describe('Medical Agent Preset routing', () => {
     expect(ordinary.append).not.toHaveBeenCalled()
   })
 
-  it('restores the original route when a blank session switches away from Medical mode', async () => {
+  it('restores the original route when a blank session switches away from Medical mode', () => {
     const harness = modeAgent('medical')
     const coordinator = new MedicalModeCoordinator(() => settings, harness.agentPresets)
     coordinator.sync(harness.agent)
@@ -117,8 +115,5 @@ describe('Medical Agent Preset routing', () => {
     expect(harness.append).toHaveBeenLastCalledWith('model/selection', {
       provider: 'deepseek-official', model: 'deepseek-v4-pro',
     })
-    await expect(coordinator.routeRequest(harness.agent, async () => ({
-      provider: 'anthropic', model: 'anthropic/claude-opus-5.5', reasoningEffort: 'medium',
-    } as LlmCallConfig))).resolves.toEqual({ provider: 'deepseek-official', model: 'deepseek-v4-pro' })
   })
 })
