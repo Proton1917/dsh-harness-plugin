@@ -14,6 +14,8 @@ overrides:
   'source-map-js@>=1.0.0 <1.2.2': 1.2.2
   'proxy-addr@>=1.1.0 <2.0.8': 2.0.8
   'compression@<1.8.2': 1.8.2
+  'cross-spawn@>=7.0.0 <7.1.0': 7.1.0
+  'ws@>=8.0.0 <8.23.0': 8.23.0
   # micromark 的数学渲染使用修复 trust 继承问题的 KaTeX 版本。
   'micromark-extension-math@3.1.0>katex': 0.18.2
   'qs@>=6.7.0 <6.16.1': 6.16.1

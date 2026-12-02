@@ -97,6 +97,8 @@ git diff --check
 
 依赖维护使用 `pnpm audit` 检查生产和开发依赖及全部严重等级。`pnpm-workspace.yaml` 中限定版本或父包的 override 为固定的 DSH 兼容依赖、HTTP 处理、URI 与 IP 解析、Zod、Hono、Vite、MCP Client 与 Server、图片解码和 LibreOffice 依赖选择安全补丁。MCP SDK 使用 `@hono/node-server 2.1.6` 修复路径处理和 WebSocket 升级安全问题；Hono 使用 `4.13.16` 修复 mount、路由、CSS、CSRF 和表单校验问题。qs override 选择 `6.16.1` 修复 `GHSA-6pq8-jhm2-2vcw`，覆盖 MCP SDK 的 Express 依赖。插件包要求 Vitest `^4.1.12`，Live Stats 精确固定 Zod `4.6.6`，与 DSH 共用 schema 类型。工作区显式安装 MCP SDK `1.32.0`，满足 Google GenAI 的可选 peer 依赖。这些 override 适用于本工作区；官方 Desktop Host 通过应用内置更新机制获取依赖更新。
 
+开发依赖使用 `cross-spawn 7.1.0` 修复 [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)，使用 `ws 8.23.0` 修复 [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr)。
+
 ## 品牌与许可证
 
 源码采用 BSD-3-Clause。Tokenizer 来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，图片许可和限制见 [ASSET_NOTICE.md](ASSET_NOTICE.md) 及各包通知文件。
