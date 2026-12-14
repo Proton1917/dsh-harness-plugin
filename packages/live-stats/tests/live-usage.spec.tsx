@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 import type { SessionEventLikeEntry, SessionEventWindow } from '@deepseek-ai/dsh-api-session-controller/client'
-import { LlmAttemptId } from '@deepseek-ai/dsh-llm/brand'
+import { LlmAttemptId } from '@deepseek-ai/dsh-llm'
 import { useLiveUsage } from '../src/client/live-usage.ts'
 import { createTokenCounter } from '../src/token-counter.ts'
 import data from '../assets/deepseek-v3/tokenizer.json' with { type: 'json' }

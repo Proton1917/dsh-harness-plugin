@@ -5,7 +5,7 @@ import { autoUpdate, flip, offset, shift, useFloating } from '@floating-ui/react
 import {
   IconDatabaseOutlineRegular, IconGaugeOutlineRegular,
   useDismissOnOutsidePointer,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-session-stats/client'

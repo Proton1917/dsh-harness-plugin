@@ -1,6 +1,6 @@
 import { expandAssistantStream } from '@deepseek-ai/dsh-llm/assistant-stream'
 import { z } from 'zod'
-import { pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { openRouterStatisticsSchema } from './openrouter-statistics.ts'
 import type { OpenRouterStatistics } from './openrouter-statistics.ts'
 import type { ContentBlock, Message, TokenUsage } from '@deepseek-ai/dsh-llm'
