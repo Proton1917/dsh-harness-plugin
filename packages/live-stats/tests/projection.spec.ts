@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createMessage, createUserMessage, createSystemMessage, createToolResultMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { AssistantStreamAccumulator } from '@deepseek-ai/dsh-llm/assistant-stream'
-import SessionStore from '@deepseek-ai/dsh-session'
-import type { Session } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { ArraySessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
+import { checkSessionLog, SessionId, type Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { apply, createDeepSeekTokenCounter, inject } from '../src/index.ts'
 import { sampleLiveChunks } from '../src/projection.ts'
@@ -14,9 +15,16 @@ async function harness() {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin({ inject, apply })
-  return { ctx, session: ctx.sessions.create() }
+  const log = checkSessionLog(SessionId('live-stats'), undefined, undefined, undefined, 'snapshot')
+  const data = new ArraySessionData(log, ctx.sessionData)
+  const session = ctx.sessions.prepare(data, { mode: 'create' })
+  await data.flush()
+  ctx.effect(() => ctx.sessions.enter(session))
+  ctx.sessions.announce(session)
+  return { ctx, session }
 }
 function projected(ctx: Context, session: Session) {
   const value = ctx.sessionProjections.snapshot(session).values.liveTokenUsage

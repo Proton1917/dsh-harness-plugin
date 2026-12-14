@@ -23,7 +23,7 @@ export default defineConfig([
     dts: false,
     sourcemap: true,
     deps: {
-      alwaysBundle: [new RegExp('^@huggingface/tokenizers'), /^@floating-ui\//, /^zod/, new RegExp('^@deepseek-ai/dsh-llm'), /^@deepseek-ai\/dsh-client-ui-primitives/, /^@deepseek-ai\/dsh-client-store/],
+      alwaysBundle: [new RegExp('^@huggingface/tokenizers'), /^@floating-ui\//, /^zod/, new RegExp('^@deepseek-ai/dsh-llm'), /^@deepseek-ai\/dsh-client-store/],
       neverBundle: [
         '@deepseek-ai/cordis',
         'react',
@@ -32,6 +32,7 @@ export default defineConfig([
         '@deepseek-ai/dsh-api-session-controller',
         '@deepseek-ai/dsh-api-session-controller/client',
         '@deepseek-ai/dsh-client-ui-conversation',
+        '@deepseek-ai/dsh-client-ui-primitives/client',
         '@deepseek-ai/dsh-client-ui-renderer',
         '@deepseek-ai/dsh-client-ui-renderer/client',
       ],
