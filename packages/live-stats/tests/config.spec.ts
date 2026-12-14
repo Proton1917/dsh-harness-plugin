@@ -3,7 +3,9 @@ import { Config } from '../src/index.ts'
 
 describe('实时统计配置', () => {
   it('使用默认配置激活本地流式统计', () => {
-    expect(Config({})).toEqual({ refreshIntervalMs: 250 })
+    const config = Config({})
+    expect(config.refreshIntervalMs.get()).toBe(250)
+    expect(config.openRouter).toBeUndefined()
   })
 
   it('为 OpenRouter 密钥文件补充查询参数并校验路径', () => {

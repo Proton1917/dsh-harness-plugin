@@ -13,7 +13,7 @@ import type {} from '../types.ts'
 import { LiveStatsPills } from './LiveStatsPills.tsx'
 import { en, LIVE_STATS_NS, zh } from './locales.ts'
 import { LIVE_STATS_STYLE } from './styles.ts'
-import { resolveRefreshInterval } from './live-clock.ts'
+import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
 import type { Config } from '../index.ts'
 
 export {
@@ -26,9 +26,10 @@ export { LiveStatsPills } from './LiveStatsPills.tsx'
 export const inject = ['slots', 'conversation', 'locale', 'sessions']
 
 /** 安装实时统计按钮及其样式。 */
-export function apply(ctx: ClientContext, config: Config = {}): void {
-  const refreshIntervalMs = resolveRefreshInterval(config)
+export function apply(ctx: ClientContext, config: SyncedConfig<Config>): void {
+  const interval = config.refreshIntervalMs
   function LiveRow(props: Omit<LiveStatsPillsProps, 'refreshIntervalMs' | 'sessionRunning'> & { sessionId: SessionId }) {
+    const refreshIntervalMs = useSyncExternalStore(interval.subscribe, interval.getSnapshot) ?? 250
     const binding = (ctx as unknown as { sessions: ISessions }).sessions.binding(props.sessionId)
     if (binding === undefined) throw new Error('live-stats: Session binding is unavailable')
     const subscribe = useMemo(() => binding.session.subscribe.bind(binding.session), [binding])
