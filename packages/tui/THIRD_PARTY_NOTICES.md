@@ -1,8 +1,8 @@
 # Bundled dependencies
 
-## @deepseek-ai/dsh-sdk-preset and @deepseek-ai/dsh-compaction-basic 0.3.0-rc.2
+## @deepseek-ai/dsh-sdk-preset, @deepseek-ai/dsh-compaction-basic and @deepseek-ai/dsh-llm-pi-ai 0.3.0-rc.2
 
-The generated preset configuration and the bundled region selection, compaction and summarization functions are distributed under the DeepSeek MIT license included in `lib/presets.LICENSE`.
+The generated preset configuration and the bundled compaction, summarization, provider configuration and authentication helpers are distributed under the DeepSeek MIT license included in `lib/presets.LICENSE`.
 
 ## @earendil-works/pi-tui 1.10.0
 

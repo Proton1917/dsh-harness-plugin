@@ -8,7 +8,7 @@ import type { ApprovalRequestEvent } from '@deepseek-ai/dsh-user-approval/types'
 import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
 import type { AskUserQuestionAnswer, AskUserQuestionRequestEvent } from '@deepseek-ai/dsh-user-questions/types'
 import type { Choice, Dialogs } from './dialog.ts'
-import { fastProvider } from './fast.ts'
+import { baseProvider, fastProvider } from './model-routes.ts'
 import type { Quotas } from './quota.ts'
 import { label as keyLabel, pressed } from './keybindings.ts'
 import { accent, modelTag, muted, plain, shortcutRows } from './style.ts'
@@ -179,12 +179,14 @@ export async function help(dialogs: Dialogs, commands: Choice[], skills: Choice[
 }
 
 export async function availableModels(ctx: Context, current: ModelSelection): Promise<LlmResolvedModelInfo[]> {
-  const providers = await Promise.allSettled(ctx.llm.listProviders().filter(p => p.id !== fastProvider).map(p => ctx.llm.listModels(p.id)))
+  const visible = ctx.llm.listProviders().filter(p => p.id !== fastProvider && baseProvider(p.id) === p.id)
+  const providers = await Promise.allSettled(visible.map(p => ctx.llm.listModels(p.id)))
   const models = providers.flatMap(p => p.status === 'fulfilled' ? p.value : [])
   // DSH 允许当前模型在提供方的发现列表之外，仍按实际路由显示。
   const resolved = await Promise.all(models.map(m => ctx.llm.resolveModelInfo(m.provider, m.id)))
-  if (!models.some(m => m.id === current.model && m.provider === current.provider)) {
-    resolved.unshift(await ctx.llm.resolveModelInfo(current.provider, current.model))
+  const provider = baseProvider(current.provider)
+  if (!models.some(m => m.id === current.model && m.provider === provider)) {
+    resolved.unshift(await ctx.llm.resolveModelInfo(provider, current.model))
   }
   return resolved
 }
@@ -193,14 +195,14 @@ export async function chooseModel(ctx: Context, agent: Agent, dialogs: Dialogs, 
   const current = agent.model.current()!
   const picked = await pickModel(ctx, current, dialogs, quotas, target)
   if (!picked) return '保留当前模型 ' + modelTag(current)
-  if (!picked.sessionOnly) await ctx.agentDefaultModel.saveSelection(picked.selection)
+  if (!picked.sessionOnly) await ctx.agentDefaultModel.saveSelection({ ...picked.selection, provider: baseProvider(picked.selection.provider) })
   agent.model.select(picked.selection)
   return picked.label + (picked.sessionOnly ? ' · 本次会话' : ' · 已设为终端默认模型')
 }
 
 export async function pickModel(ctx: Context, current: ModelSelection, dialogs: Dialogs, quotas: Quotas, target: string, child?: string) {
   const models = await availableModels(ctx, current)
-  const same = (m: LlmModelInfo) => m.id === current.model && m.provider === current.provider
+  const same = (m: LlmModelInfo) => m.id === current.model && m.provider === baseProvider(current.provider)
   const positions = models.map(m => {
     const effort = (same(m) && current.reasoningEffort) || m.reasoning?.defaultEffort
     return Math.max(0, m.reasoning?.efforts.findIndex(e => e.id === effort) ?? 0)
@@ -245,7 +247,8 @@ export async function pickModel(ctx: Context, current: ModelSelection, dialogs: 
   }
   const entry = models[index]!
   const effort = selectedLevel(index)
-  const selection: ModelSelection = { provider: entry.provider, model: entry.id, ...(effort ? { reasoningEffort: effort.id } : {}) }
+  const provider = same(entry) ? current.provider : entry.provider
+  const selection: ModelSelection = { provider, model: entry.id, ...(effort ? { reasoningEffort: effort.id } : {}) }
   return { selection, label: entry.name + (effort ? ' · ' + effort.name : ''), sessionOnly: !!child || sessionOnly || entry.provider === fastProvider }
 }
 
@@ -310,7 +313,7 @@ async function confirmTurn(dialogs: Dialogs, point: TurnPoint, onBack: () => voi
 
 export async function chooseEffort(ctx: Context, agent: Agent, dialogs: Dialogs, target?: string) {
   const current = agent.model.current()!
-  const fast = current.provider === fastProvider
+  const fast = current.provider === fastProvider || current.provider !== baseProvider(current.provider)
   const { reasoning } = await ctx.llm.resolveModelInfo(current.provider, current.model)
   if (!reasoning?.efforts.length) return '当前模型采用默认推理强度'
   const levels = reasoning.efforts

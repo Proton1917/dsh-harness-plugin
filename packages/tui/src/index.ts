@@ -50,7 +50,9 @@ import { AgentsView, type SessionRow } from './agents-view.ts'
 import { SubagentPanel, childDescription } from './subagent-panel.ts'
 import { pluginMenu } from './plugin-menu.ts'
 import { Workflows } from './workflows.ts'
-import { fastMode, fastProvider, registerFast, type FastRoute } from './fast.ts'
+import { fastMode, registerFast, type FastRoute } from './fast.ts'
+import { baseProvider, fastProvider, isFast } from './model-routes.ts'
+import { modelsSchema, registerTiers, type TerminalConfig } from './service-tiers.ts'
 import { Quotas } from './quota.ts'
 import { initSkill } from './init.ts'
 import { label as keyLabel, pressed, Shortcuts } from './keybindings.ts'
@@ -58,6 +60,8 @@ import { TranscriptViewport, type Transcript, type TurnPoint } from './transcrip
 
 export const name = 'tui'
 export const Config = schema.object({
+  grokModels: modelsSchema,
+  astraModels: modelsSchema,
   fast: schema.object({
     baseURL: schema.string().pattern(/^http:\/\/127\.0\.0\.1:\d+$/u).required(),
     apiKeyEnv: schema.string().role('credential-ref').required(),
@@ -85,7 +89,7 @@ const localCommands: Choice[] = [
   { label: '/cd', hint: '<目录>', description: '切换当前会话的工作目录' },
   { label: '/reload-skills', description: '重新加载工作目录中的技能' },
   { label: '/model', hint: '[模型]', description: '选择模型与推理强度' },
-  { label: '/fast', hint: '[on|off]', description: '切换 Fast mode · CCOR 快速线路' },
+  { label: '/fast', hint: '[on|off]', description: '切换当前模型的 Fast mode' },
   { label: '/init', description: initSkill.description },
   { label: '/mode', hint: '[模式]', description: '切换标准、聊天、PTC、极简或创造模式' },
   { label: '/tools', description: '查看当前模式向模型开放的工具' },
@@ -901,7 +905,7 @@ class TerminalApp implements Component {
       ? 'ctx ' + Math.max(0, Math.floor(100 - used * 100 / capacity)) + '%' : ''
     const model = current.provider === fastProvider
       ? accent('↯ Fast') + ' · ' + plain(this.fast.provider + ' · ' + current.model.split('/').at(-1))
-      : plain(modelTag(current))
+      : (isFast(current) ? accent('↯ Fast') + ' · ' : '') + plain(modelTag(current))
     const preset = this.ctx.permissionPresets.current(this.agent.session)
     const plan = this.planning?.get(this.agent)
     const permission = (plan?.pending ?? plan?.active) ? accent('⏸ 计划模式') :
@@ -1134,7 +1138,7 @@ class TerminalApp implements Component {
           '工作目录    ' + plain(this.cwd),
           '',
           '模型        ' + model + (remaining ? ' | ' + remaining : ''),
-          '提供方      ' + plain(provider === fastProvider ? this.fast.provider : provider),
+          '提供方      ' + plain(provider === fastProvider ? this.fast.provider : baseProvider(provider)),
           ...(quota ? ['额度        ' + quota.summary] : []),
           '推理强度    ' + plain(effort ?? '由模型决定'),
           '模式与权限  ' + mode,
@@ -1629,7 +1633,8 @@ class TerminalApp implements Component {
     const info = this.child ? undefined : this.modelInfo
     const effort = model.reasoningEffort ?? info?.reasoning?.defaultEffort
     const label = (info?.name ?? modelTag(model)) + (effort ? ' · ' + effort : '')
-    const heading = header(width, this.version, label, model.provider === fastProvider ? 'CCOR Fast' : model.provider, this.cwd)
+    const provider = model.provider === fastProvider ? 'CCOR Fast' : baseProvider(model.provider) + (isFast(model) ? ' · Fast' : '')
+    const heading = header(width, this.version, label, provider, this.cwd)
     if (this.child) {
       const { entry, error } = this.child
       heading.push(accent(fit('⑂ @' + childName(this.child) + ' · ' + childStatus(this.child), width)))
@@ -1928,7 +1933,7 @@ class TerminalApp implements Component {
   }
 }
 
-export function apply(ctx: Context, config: { fast: FastRoute }): void {
+export function apply(ctx: Context, config: TerminalConfig): void {
   const exit = ctx.get('appExit')
   const ready = ctx.get('appReady')
   if (!exit || !ready) throw new Error('请通过 dsh Profile 启动终端插件')
@@ -1947,6 +1952,7 @@ export function apply(ctx: Context, config: { fast: FastRoute }): void {
   if (values.continue && values.resume !== undefined) throw new Error('请选择 -c 或 -r')
   if (values['fork-session'] && !values.continue && values.resume === undefined) throw new Error('创建分支时请用 -c 或 -r 选择会话')
   ctx.effect(() => registerFast(ctx, config.fast))
+  ctx.effect(() => registerTiers(ctx, config))
   ctx.effect(() => ctx.skills.register(initSkill))
   const fail = (error: unknown) => {
     process.stderr.write('dsh: ' + plain(String(error)) + '\n')

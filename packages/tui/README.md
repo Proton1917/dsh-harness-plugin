@@ -27,11 +27,19 @@ function dsh {
 
 以 `/` 开头的输入会先匹配当前可用的命令和别名。没有匹配时，整段内容按普通消息发送，包括以绝对路径开头的提问。命令候选已选中时，按 Enter 执行候选，按 Esc 关闭候选后可提交原文。
 
-- 输入 `/fast` 或按 `⌥O` 打开 Fast mode。按 ↑、↓、←、→、空格或点击开关行预选 ON 或 OFF，回车确认，Esc 取消。`/fast on` 和 `/fast off` 可直接切换。开关随会话保存，关闭后恢复切换前的模型和推理强度。新会话沿用终端默认模型。
+- 输入 `/fast` 或按 `⌥O` 打开当前模型的 Fast mode。按 ↑、↓、←、→、空格或点击开关行预选 ON 或 OFF，回车确认，Esc 取消。`/fast on` 和 `/fast off` 可直接切换。开关随会话保存，新会话沿用终端默认模型。
 - `/init` 在当前工作目录分析项目，核实常用命令、入口和模块关系，创建 `AGENTS.md`。已有 `AGENTS.md` 或 `CLAUDE.md` 时，默认先给出改进建议。可用 `/init 更新构建说明` 指定要修改的内容。标准、PTC 和创造模式通过 DSH 技能加载指令，沿用当前会话的工具权限。
 - `/memory` 列出 DSH 在本机找到的用户指令、项目指令和本地指令。也可以直接选择 DSH 主目录或工作目录下的 `AGENTS.md`，在编辑器里新建。编辑器依次取 `$VISUAL`、`$EDITOR` 和 `vi`。
 
-Fast mode 使用本机 Router 的 DSH 入口，配置见 [cordis.patch.yml](cordis.patch.yml) 的 `tui.config.fast`。当前选择 CCOR 的 `deepseek/deepseek-v4.1-flash-1214` 和 OpenRouter 的 `modal/fast`。DSH 从凭据服务读取 `LOCAL_ROUTER_API_KEY`，上游凭据由 Router 管理。启用时会先预览线路，目标不符或凭据缺失时保留原模型。费用以 OpenRouter 账单为准。
+| 当前模型 | Fast OFF | Fast ON |
+|---|---|---|
+| DeepSeek | 恢复原模型和推理强度 | 通过本机 Router 使用 DeepSeek Flash 的 `modal/fast` 线路 |
+| Grok 4.7 | Standard · `grok-4.7` | Build Fast · `grok-4.7-build-fast` |
+| GPT-6.3 Astra | OpenRouter 常规线路 | OpenRouter Priority · `openai/fast` |
+
+本机 Router 的 DSH 入口默认将 Grok 4.7 发往 Build Fast。关闭时显式请求标准档，两档共用 Grok 订阅额度。切换前会预览目标，线路不符时保留原选择。Grok 和 GPT 切换速度时沿用当前模型和推理强度。
+
+GPT 的开关从 OpenRouter 实时读取 Priority 的输入、输出、缓存读取和长上下文费率。费率以美元计，按每百万 tokens 显示。输入 `/fast on` 可直接开启并显示费率。费率查询失败时仍可关闭 Priority。Priority 只请求 OpenAI 的快速端点，实际计费以服务商账单为准。
 
 输入 `/mode` 后回车，或输入 `/mode ` 查看候选。空会话可以直接切换。任务开始后，DSH 会锁定已记录的模式，选择其他模式会提示新建会话。原对话留在 `/resume` 列表中。
 
@@ -49,7 +57,7 @@ Fast mode 使用本机 Router 的 DSH 入口，配置见 [cordis.patch.yml](cord
 
 终端插件还提供两条可选线路。DSH 读取到对应凭据后，`/model` 会列出 OpenRouter 的 GPT-6.3 Astra（`OPENROUTER_API_KEY`）和本机 Router 的 Grok 4.7（`LOCAL_ROUTER_API_KEY`）。也可直接输入 `/model openai/gpt-6.3-astra` 或 `/model grok4.7`，仅切换本次会话。Grok 的实际转发目标由本机 Router 的 DSH 客户端配置决定。
 
-输入框下方显示当前线路的余额或剩余比例，`/model` 可预览选中项的额度，`/usage` 显示明细和更新时间。DeepSeek 官方 API 和登录账号分别读取各自的余额，合计已含赠送金额。Grok 显示订阅共享额度和本地时间的重置时刻。GPT 和 Fast mode 显示 `OPENROUTER_API_KEY` 对应的 OpenRouter 账户余额，OpenAI 自带密钥的赠送量与扣费另计。
+输入框下方显示当前线路的余额或剩余比例，`/model` 可预览选中项的额度，`/usage` 显示明细和更新时间。DeepSeek 官方 API 和登录账号分别读取各自的余额，合计已含赠送金额。Grok 显示订阅共享额度和本地时间的重置时刻。GPT 和 DeepSeek Fast 显示 `OPENROUTER_API_KEY` 对应的 OpenRouter 账户余额，OpenAI 自带密钥的赠送量与扣费另计。
 
 额度按需查询，同一终端内共用缓存。DeepSeek 和 OpenRouter 每分钟更新，Grok 按本机 Router 返回的缓存时间更新。Grok 查询使用 `~/.config/router/control-token`，只向 `http://127.0.0.1:43182/api/quotas/read` 请求 `grok` 额度。查询失败时标出上次记录或显示失败提示，仍可继续对话。
 

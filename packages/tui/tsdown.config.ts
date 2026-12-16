@@ -9,8 +9,9 @@ export default defineConfig({
   fixedExtension: false,
   clean: false,
   deps: {
-    alwaysBundle: ['@earendil-works/pi-tui', 'marked', /^@deepseek-ai\/dsh-compaction-basic\/src\//],
-    onlyBundle: ['@earendil-works/pi-tui', '@deepseek-ai/dsh-compaction-basic', 'marked', 'marked-cjk-friendly', 'get-east-asian-width'],
+    alwaysBundle: ['@earendil-works/pi-tui', 'marked', /^@deepseek-ai\/dsh-(?:compaction-basic|llm-pi-ai)\/src\//],
+    onlyBundle: ['@earendil-works/pi-tui', '@deepseek-ai/dsh-compaction-basic', '@deepseek-ai/dsh-llm-pi-ai',
+      'marked', 'marked-cjk-friendly', 'get-east-asian-width'],
   },
   dts: false,
 })

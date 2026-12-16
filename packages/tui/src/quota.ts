@@ -9,7 +9,7 @@ import type {} from '@deepseek-ai/dsh-deepseek-account'
 import type {} from '@deepseek-ai/dsh-deepseek-auth'
 import type { LlmModelInfo } from '@deepseek-ai/dsh-llm'
 import { z } from 'zod'
-import { fastProvider } from './fast.ts'
+import { baseProvider, fastProvider, isGrok } from './model-routes.ts'
 import { modelTag, plain } from './style.ts'
 
 const subscription = z.object({
@@ -147,10 +147,11 @@ async function openRouterQuota(ctx: Context, signal: AbortSignal): Promise<Readi
 type Source = 'grok' | 'openrouter' | 'deepseek-official' | 'deepseek-account'
 
 function quotaSource(model: ModelSelection | LlmModelInfo): Source | undefined {
-  switch (model.provider) {
+  if (isGrok(model)) return 'grok'
+  const provider = baseProvider(model.provider)
+  switch (provider) {
     case 'deepseek-official':
-    case 'deepseek-account': return model.provider
-    case 'local-router': return ('model' in model ? model.model : model.id) === 'cc/grok-4.7' ? 'grok' : undefined
+    case 'deepseek-account': return provider
     case 'openrouter':
     case fastProvider: return 'openrouter'
   }
@@ -215,7 +216,7 @@ export class Quotas {
     }
     const stale = entry.failed || value.stale
     const details = [...value.details]
-    if (model.provider === 'openrouter' && modelTag(model).startsWith('openai/gpt-')) {
+    if (baseProvider(model.provider) === 'openrouter' && modelTag(model).startsWith('openai/gpt-')) {
       details.push('OpenRouter 未提供 OpenAI 赠送额度。使用自带密钥时，请以 OpenAI 账单为准。')
     }
     details.push((stale ? '刷新失败 · 上次记录 ' : '更新时间 ') + time.format(value.updated))

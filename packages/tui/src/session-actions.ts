@@ -9,6 +9,7 @@ import { BlockAssembler, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
 import { compactCount, elapsedLabel } from './activity.ts'
+import { baseProvider } from './model-routes.ts'
 import type { Dialogs } from './dialog.ts'
 import type { DisplayStore } from './preferences.ts'
 import { messagePrompt } from './prompt.ts'
@@ -217,7 +218,7 @@ function recordUsage(byModel: Map<string, TokenUsage>, event: Extract<SessionEve
   const { usage } = event.data
   if (!usage) return
   const source = event.type === 'assistant/message' ? event.data.message.source : event.data
-  const key = plain(source.provider + '/' + modelTag(source))
+  const key = plain(baseProvider(source.provider) + '/' + modelTag(source))
   const total = byModel.get(key) ?? { inputTokens: 0, outputTokens: 0 }
   total.inputTokens += usage.inputTokens
   total.outputTokens += usage.outputTokens

@@ -9,7 +9,7 @@
         apiKeyEnv: OPENROUTER_API_KEY
         api: openai-responses
         reasoning: medium
-        models:
+        models: &astra-models
           - id: openai/gpt-6.3-astra
             name: GPT-6.3 Astra
             contextWindow: 1050000
@@ -32,7 +32,7 @@
         baseURL: http://127.0.0.1:43177
         headers:
           x-router-client: dsh
-        models:
+        models: &grok-models
           - id: cc/grok-4.7
             name: Grok 4.7
             contextWindow: 500000
@@ -49,6 +49,8 @@
     - id: tui
       name: '@proton1917/dsh-tui'
       config:
+        astraModels: *astra-models
+        grokModels: *grok-models
         fast:
           baseURL: http://127.0.0.1:43177
           apiKeyEnv: LOCAL_ROUTER_API_KEY

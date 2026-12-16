@@ -6,6 +6,7 @@ import { compactCount, compactionLine, elapsedLabel } from './activity.ts'
 import { canMessage, childName, childRunning, childStatus, type Child, type Children } from './agent-sessions.ts'
 import { label as keyLabel, pressed, submits } from './keybindings.ts'
 import { pickModel } from './pickers.ts'
+import { isFast } from './model-routes.ts'
 import type { Quotas } from './quota.ts'
 import { accent, bad, fit, line, modelTag, muted, plain } from './style.ts'
 import { imagePrefix, promptParts, type ClipboardImage } from './prompt.ts'
@@ -108,7 +109,7 @@ export class SubagentPanel {
     const busy = childRunning(child)
     const name = '@' + childName(child)
     const timing = !summary.started || busy ? '' : elapsedLabel(summary.updated - summary.started)
-    const status = [name, childStatus(child), modelTag(this.model), this.quotas.get(this.model)?.summary, this.model.reasoningEffort,
+    const status = [name, childStatus(child), isFast(this.model) && '↯ Fast', modelTag(this.model), this.quotas.get(this.model)?.summary, this.model.reasoningEffort,
       timing, transcript.usage && compactCount(transcript.usage) + ' tokens'].filter(Boolean).join(' · ')
     const rows = [accent('  ' + status)]
     if (summary.compacting !== undefined) rows.unshift(compactionLine(summary.compacting, width))
