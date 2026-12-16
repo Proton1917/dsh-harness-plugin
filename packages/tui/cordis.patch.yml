@@ -2,6 +2,48 @@
   disabled: true
 
 - insert:
+    - id: tui-openrouter
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: openrouter
+        apiKeyEnv: OPENROUTER_API_KEY
+        api: openai-responses
+        reasoning: medium
+        models:
+          - id: openai/gpt-6.3-astra
+            name: GPT-6.3 Astra
+            contextWindow: 1050000
+            input: [text, image]
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+              max: max
+            compat:
+              supportsStrictMode: true
+    - id: tui-local-router
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: local-router
+        displayName: 本机 Router
+        apiKeyEnv: LOCAL_ROUTER_API_KEY
+        api: anthropic-messages
+        baseURL: http://127.0.0.1:43177
+        headers:
+          x-router-client: dsh
+        models:
+          - id: cc/grok-4.7
+            name: Grok 4.7
+            contextWindow: 500000
+            input: [text, image]
+            reasoningEfforts:
+              minimal: minimal
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+              max: max
     - id: cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'
     - id: tui
