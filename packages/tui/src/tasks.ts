@@ -8,20 +8,24 @@ import { plain } from './style.ts'
 const states: Record<JobStatus, string> = {
   running: '运行中', stopping: '正在停止', completed: '已完成', killed: '已停止', failed: '执行失败',
 }
+const exitPrefix = '退出码 '
+type JobState = Pick<JobView, 'status' | 'exitCode' | 'detail' | 'progress'>
 
 export function shellDetail(result: ShellRunResult): string {
   const reason = result.timedOut ? '执行超时' : result.aborted ? '已中断' : ''
-  const exit = result.signal ?? (result.exitCode === null ? '' : '退出码 ' + result.exitCode)
+  const exit = result.signal ?? (result.exitCode === null ? '' : exitPrefix + result.exitCode)
   return [reason, exit].filter(Boolean).join(' · ')
 }
 
-// DSH 用 completed 记录正常退出的进程，命令是否成功还要看退出码。
-function failed(job: JobView) {
-  return job.status === 'failed' || (job.status === 'completed' && job.exitCode !== undefined && job.exitCode !== 0)
+// JobView 有数值退出码，job/settled 只保留这个终端写入的 detail。
+export function jobFailed(job: JobState) {
+  if (job.status !== 'completed') return job.status === 'failed'
+  if (job.exitCode !== undefined) return job.exitCode !== 0
+  return job.detail?.startsWith(exitPrefix) === true && Number.parseInt(job.detail.slice(exitPrefix.length), 10) > 0
 }
 
-export function jobSummary(job: JobView): string {
-  const state = failed(job) ? states.failed : states[job.status]
+export function jobSummary(job: JobState): string {
+  const state = jobFailed(job) ? states.failed : states[job.status]
   const detail = job.detail ?? job.progress
   return detail ? state + ' · ' + plain(detail) : state
 }
@@ -51,7 +55,7 @@ export function live(job: JobView) {
 export async function waitForShell(ctx: Context, owner: SessionId, id: JobId, timeoutMs: number) {
   let job = await ctx.jobs.wait(id, timeoutMs, owner)
   while (live(job)) job = await ctx.jobs.wait(id, timeoutMs, owner)
-  return { text: jobSummary(job) + ' · ' + plain(job.label) + ' · /tasks 查看输出', failed: failed(job) }
+  return { text: jobSummary(job) + ' · ' + plain(job.label) + ' · /tasks 查看输出', failed: jobFailed(job) }
 }
 
 export async function tasks(ctx: Context, owner: SessionId, dialogs: Dialogs, signal: AbortSignal) {

@@ -4,13 +4,13 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { FileDiff, ReadResultView, ToolCallView, ToolDefinition, ToolResultView } from '@deepseek-ai/dsh-tools'
 import type { TodoItem } from '@deepseek-ai/dsh-tool-todo'
-import type { ContextBreakdownProjection } from '@deepseek-ai/dsh-token-meter'
 import type {} from '@deepseek-ai/dsh-commands'
 import { ScrollView, stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui'
 import { structuredPatch, type StructuredPatchHunk } from 'diff'
 import { Activity, compactCount, elapsedLabel, pendingDot } from './activity.ts'
 import { messagePrompt, type Prompt } from './prompt.ts'
 import type { Preferences } from './preferences.ts'
+import type { ContextUsage, Receipt } from './session-menu.ts'
 import { accent, bad, bold, brighten, expandedBackground, fit, good, markdown, minus, muted, pad, plain, plus, prompt, selected, styleRevision, white, wrap } from './style.ts'
 
 type Detail = 'summary' | 'expanded' | 'full'
@@ -372,7 +372,12 @@ export class Transcript {
     this.add((width, detail) => detail === 'full' ? wrap(message, width).map(muted) : [])
   }
 
-  command(command: string, result: string, failed = false): void {
+  receipt({ label, result, failed }: Receipt): void {
+    if (typeof result === 'string') this.command(label, result, failed)
+    else this.context(label, result)
+  }
+
+  private command(command: string, result: string, failed = false): void {
     this.folds.set(this.blocks.length, { open: false, preview: outputPreview + 1 })
     this.add((width, detail) => [
       fit(plain(command.startsWith('!') ? '! ' + command.slice(1) : '❯ ' + command), width),
@@ -380,8 +385,7 @@ export class Transcript {
     ])
   }
 
-  context(command: string, model: string, count: number, capacity: number | undefined,
-    composition: ContextBreakdownProjection | undefined, tools: string[], skills: string[]): void {
+  private context(command: string, { model, count, capacity, composition, tools, skills }: ContextUsage): void {
     const full = command.trim().endsWith(' all')
     const categories = [
       { label: '系统提示', count: composition?.systemTokens ?? 0, paint: accent },

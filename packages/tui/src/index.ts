@@ -9,7 +9,7 @@ import { getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import { parseCommand } from '@deepseek-ai/dsh-commands'
-import type {} from '@deepseek-ai/dsh-jobs'
+import type { JobId } from '@deepseek-ai/dsh-jobs'
 import { createUserMessage, type LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import type {} from '@deepseek-ai/dsh-plan-mode'
@@ -31,7 +31,7 @@ import { Composer } from './composer.ts'
 import { messagePrompt, type DraftImage, type Prompt } from './prompt.ts'
 import { Dialogs, type Choice } from './dialog.ts'
 import { approve, ask, availableModels, chooseEffort, chooseModel, chooseTurn, help } from './pickers.ts'
-import { chooseSession, inputHistory, projectAt, projects, recentInputs, resumable, sessionList, type HistoryItem, type ProjectStore } from './session-menu.ts'
+import { chooseSession, inputHistory, projectAt, projects, recentInputs, replay, resumable, sessionList, type HistoryItem, type ProjectStore, type Receipt } from './session-menu.ts'
 import { ChatTerminal, copyReply, openEditor, readImage } from './terminal-actions.ts'
 import { modeAlias, modeChoice, selectMode } from './mode-menu.ts'
 import { presetName, presetSetup } from './presets.ts'
@@ -363,7 +363,7 @@ class TerminalApp implements Component {
       if (id) await this.ctx.workingDirectory.ensure(next.agent)
       if (id || point) {
         const events = await next.agent.session.readEvents()
-        for (const event of events) transcript.push(event)
+        replay(transcript, this.projects, sessionId, events)
         history = inputHistory(events, this.projects.table('commands').get(sessionId))
       }
       if (this.disposed) return await next.dispose()
@@ -664,7 +664,7 @@ class TerminalApp implements Component {
       if (changes.length) {
         await this.display.global.set(next)
         this.applyPreferences(prefs.autoScroll)
-        this.transcript.command('/config', changes.join('\n'))
+        await this.command('/config', changes.join('\n'))
       }
       if (!answer) return
       selection = answer
@@ -699,9 +699,11 @@ class TerminalApp implements Component {
   }
 
   private async models(target?: string): Promise<void> {
-    const result = await chooseModel(this.ctx, this.agent, this.dialogs, target)
-    this.transcript.command('/model', result)
+    const owner = this.agent
+    const result = await chooseModel(this.ctx, owner, this.dialogs, target)
+    if (this.disposed || owner !== this.agent) return
     this.updateModel()
+    await this.command('/model', result)
   }
 
   private async toggleFast(signal: AbortSignal, arg?: string, shortcut = false): Promise<void> {
@@ -709,7 +711,7 @@ class TerminalApp implements Component {
     if (signal.aborted || this.disposed) return
     this.updateModel()
     if (shortcut) this.composer.flash(result, 1850, 'above')
-    else this.transcript.command('/fast' + (arg ? ' ' + arg : ''), result)
+    else await this.command('/fast' + (arg ? ' ' + arg : ''), result)
   }
 
   private adjustEffort(delta: number): void {
@@ -748,11 +750,27 @@ class TerminalApp implements Component {
     return true
   }
 
+  private async command(label: string, result: Receipt['result'], shell?: { output: string; failed?: boolean; jobId?: JobId }): Promise<void> {
+    if (this.disposed) return
+    const { id, seq } = this.agent.session
+    const item = { label, result, failed: shell?.failed, jobId: shell?.jobId, seq, time: Date.now() }
+    this.transcript.receipt(shell ? { ...item, result: shell.output } : item)
+    const receipts = this.projects.table('receipts')
+    const sessions = this.projects.table('sessions')
+    const cwd = label.startsWith('!') && !sessions.get(id) ? this.cwd : undefined
+    if (receipts.get(id)) await receipts.update(id, items => [...items, item])
+    else await receipts.put(id, [item])
+    if (cwd) {
+      const project = await projectAt(cwd)
+      if (!this.disposed && !sessions.get(id)) await sessions.put(id, project)
+    }
+  }
+
   private async shell(command: string, signal: AbortSignal): Promise<void> {
     const sandboxPolicy = this.ctx.sandboxPolicy.resolve({ session: this.agent.session })
     const spec = this.ctx.shell.resolve({ command, workdir: this.cwd, signal, sandboxPolicy })
     const execution = await this.ctx.shell.execute(spec)
-    const detached = Promise.withResolvers<void>()
+    const detached = Promise.withResolvers<JobId>()
     const detach = () => {
       if (execution.status !== 'running' || signal.aborted) return
       const owner = this.agent.session.id
@@ -762,7 +780,7 @@ class TerminalApp implements Component {
         const note = await waitForShell(this.ctx, owner, job, spec.timeoutMs)
         if (this.handle?.agent.session.id === owner && !this.disposed) this.transcript.note(note.text, note.failed)
       })
-      detached.resolve()
+      detached.resolve(job)
     }
     const foreground = this.foreground = { command, detach, started: Date.now(), tail: '' }
     const preview = setInterval(() => {
@@ -775,13 +793,15 @@ class TerminalApp implements Component {
       clearInterval(preview)
       this.foreground = undefined
     })
-    if (!result) return this.transcript.command('!' + command, '已转到后台 · /tasks 查看进度')
+    if (typeof result === 'string') {
+      return this.command('!' + command, '已转到后台', { output: '已转到后台 · /tasks 查看进度', jobId: result })
+    }
     this.refreshFiles()
     const text = result.stdout.text + result.stderr.text
     const status = shellDetail(result)
     const failed = result.aborted || result.timedOut || result.exitCode !== 0
     const output = text && failed ? text.trimEnd() + '\n' + status : text || status
-    this.transcript.command('!' + command, output, failed)
+    await this.command('!' + command, status, { output, failed })
   }
 
   private get queued() {
@@ -813,10 +833,10 @@ class TerminalApp implements Component {
     const local = !!target || localCommands.some(c => c.label !== '/init' && typed === c.label)
     if (shell || (!input.parts && local)) {
       const commands = this.projects.table('commands')
-      const id = this.agent.session.id
+      const { id, seq } = this.agent.session
       const entries = commands.get(id) ?? []
       if (entries.at(-1)?.label !== text) {
-        this.perform(() => commands.put(id, [...entries, { label: text, time: Date.now() }]))
+        this.perform(() => commands.put(id, [...entries, { label: text, time: Date.now(), seq }]))
       }
     }
     if (text === '/exit' || (target === 'exit' && text === typed)) return this.requestExit(0)
@@ -828,7 +848,7 @@ class TerminalApp implements Component {
     const command = text.startsWith('/') ? this.commands().find(c => c.label === prefix) : undefined
     const init = !shell && parsed?.name === initSkill.name
     if (init && (this.currentMode === 'chat' || this.currentMode === 'minimal')) {
-      return this.transcript.command(text, '当前模式未加载项目技能。请先用 /mode 切换到标准、PTC 或创造模式。')
+      return this.command(text, '当前模式未加载项目技能。请先用 /mode 切换到标准、PTC 或创造模式。')
     }
     const skill = init || (command && this.skills.includes(command))
     if (input.parts && (shell || (text.startsWith('/') && !skill))) {
@@ -878,7 +898,7 @@ class TerminalApp implements Component {
             const aliases = [...commandAliases].filter(([, target]) => '/' + target === exact.label).map(([name]) => '/' + name)
             const details = [usage, exact.description, aliases.length && '别名 ' + aliases.join('、')]
             if (exact.label === '/config') details.push(configHelp())
-            return this.transcript.command(text, details.filter(Boolean).join('\n'))
+            return await this.command(text, details.filter(Boolean).join('\n'))
           }
           const selected = await help(this.dialogs, commands, this.skills, arg)
           if (selected) this.composer.setCommand(selected)
@@ -892,7 +912,7 @@ class TerminalApp implements Component {
             await this.display.global.set(next)
             this.applyPreferences(prefs.autoScroll)
           }
-          return this.transcript.command(text, messages.join('\n'))
+          return await this.command(text, messages.join('\n'))
         }
         case 'status':
         case 'usage':
@@ -904,31 +924,30 @@ class TerminalApp implements Component {
           this.focused = !this.focused
           this.transcript.collapseAll()
           this.transcript.configure(this.display.global.get(), this.focused)
-          return this.transcript.command(text, this.focused ? '已开启专注视图' : '已关闭专注视图')
+          return await this.command(text, this.focused ? '已开启专注视图' : '已关闭专注视图')
         case 'color': {
           const color = arg ? barColors.find(name => name === arg) : barColors[Math.floor(Math.random() * (barColors.length - 1))]
           if (!color) throw new Error('可选颜色为 ' + barColors.join('、'))
           const table = this.display.table('bar')
           if (color === 'default') await table.delete(this.agent.session.id)
           else await table.put(this.agent.session.id, color)
-          return this.transcript.command(text, color === 'default' ? '已恢复默认颜色' : '输入框颜色 · ' + color)
+          return await this.command(text, color === 'default' ? '已恢复默认颜色' : '输入框颜色 · ' + color)
         }
         case 'cd': {
           if (this.agent.status === 'running') throw new Error('请在本轮结束后切换工作目录')
-          if (!arg) return this.transcript.command(text, this.cwd)
+          if (!arg) return await this.command(text, this.cwd)
           const path = arg === '~' || arg.startsWith('~/') ? join(homedir(), arg.slice(1)) : arg
           const current = await this.ctx.workingDirectory.set(this.agent, path, operation.signal)
-          return this.transcript.command(text, '工作目录 · ' + current)
+          return await this.command(text, '工作目录 · ' + current)
         }
         case 'reload-skills':
           await this.refreshSkills()
-          return this.transcript.command(text, '已加载 ' + this.skills.length + ' 项可用技能')
+          return await this.command(text, '已加载 ' + this.skills.length + ' 项可用技能')
         case 'mode': {
           const previous = this.handle
           const selected = await selectMode(this.ctx, this.agent, this.dialogs, arg, id => this.attach(undefined, undefined, id))
           if (selected && previous === this.handle) await this.refreshSkills()
-          this.transcript.command(text, selected ? '当前使用「' + presetName(this.currentMode) + '」' : '已取消切换')
-          return
+          return await this.command(text, selected ? '当前使用「' + presetName(this.currentMode) + '」' : '已取消切换')
         }
         case 'tools': {
           const tools = this.ctx.tools.getAll(this.agent)
@@ -948,15 +967,13 @@ class TerminalApp implements Component {
           const { contextBreakdown } = this.ctx.sessionProjections.getProjections(this.agent.session, ['contextBreakdown']).values
           const tools = this.ctx.tools.getAll(this.agent).map(t => t.name)
           const skills = this.skills.map(skill => skill.label)
-          this.transcript.context(text, this.agent.model.current()!.model, used, capacity, contextBreakdown, tools, skills)
-          return
+          return await this.command(text, { model: this.agent.model.current()!.model, count: used, capacity, composition: contextBreakdown, tools, skills })
         }
         case 'export':
-          this.transcript.command(text, await exportSession(this.agent.session, this.cwd, this.dialogs, arg))
-          return
+          return await this.command(text, await exportSession(this.agent.session, this.cwd, this.dialogs, arg))
         case 'rename': {
           const entered = arg || (await this.dialogs.open({ title: '重命名会话', items: [], freeText: true }))?.text
-          if (entered) this.transcript.command(text, this.ctx.sessionTitle.rename(this.agent.session, entered).title)
+          if (entered) await this.command(text, this.ctx.sessionTitle.rename(this.agent.session, entered).title)
           return
         }
         case 'agents': {
@@ -982,7 +999,7 @@ class TerminalApp implements Component {
           if (!this.transcript.points.length) return this.composer.flash('请先开始对话')
           return await this.branch(arg)
         case 'btw': {
-          if (!arg) return this.transcript.command(text, '用法为 /btw <问题>')
+          if (!arg) return await this.command(text, '用法为 /btw <问题>')
           const popup = this.sideAnswer = new SideAnswer(() => this.redraw())
           const answer = await popup.open(this.ctx, this.agent, this.dialogs, text, operation.signal)
           this.sideAnswer = undefined
@@ -1004,14 +1021,13 @@ class TerminalApp implements Component {
           const id = arg?.startsWith('tui-') ? SessionId(arg)
             : await chooseSession(this.ctx, this.agent, this.dialogs, this.projects, this.display.global.get(), arg)
           if (id) await this.attach(id)
-          else this.transcript.command(text, '已取消恢复')
+          else await this.command(text, '已取消恢复')
           return
         }
         case 'model':
           return await this.models(arg)
         case 'effort':
-          this.transcript.command(text, await chooseEffort(this.ctx, this.agent, this.dialogs, arg))
-          return
+          return await this.command(text, await chooseEffort(this.ctx, this.agent, this.dialogs, arg))
         case 'rewind':
           return await this.rewind(operation.signal)
         case 'skills': {
@@ -1034,10 +1050,9 @@ class TerminalApp implements Component {
           return await tasks(this.ctx, this.agent.session.id, this.dialogs, operation.signal)
         case 'diff':
           if (this.diff.open) this.diff.close()
-          else if (this.terminal.columns < 110) return this.transcript.command(text, '请把终端加宽到至少 110 列')
+          else if (this.terminal.columns < 110) return await this.command(text, '请把终端加宽到至少 110 列')
           else await this.diff.refresh(this.cwd)
-          this.transcript.command(text, this.diff.open ? '已显示文件改动' : '已收起文件改动')
-          return
+          return await this.command(text, this.diff.open ? '已显示文件改动' : '已收起文件改动')
         default:
           if (!await this.ctx.commands.execute(this.agent, text, [], operation.signal)) {
             this.transcript.note('找不到命令 ' + text + '，输入 /help 查看命令', true)

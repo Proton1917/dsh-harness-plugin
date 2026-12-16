@@ -2,6 +2,7 @@ import { basename } from 'node:path'
 import { git, unavailable } from './git.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { JobSettledData } from '@deepseek-ai/dsh-jobs'
 import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
@@ -15,10 +16,23 @@ import { presetSetup } from './presets.ts'
 import { muted, plain } from './style.ts'
 import { Transcript } from './transcript.ts'
 import { messagePrompt, type Prompt } from './prompt.ts'
+import { jobFailed, jobSummary } from './tasks.ts'
 
 const checkout = z.object({ root: z.string(), common: z.string(), branch: z.string().optional() })
 type Checkout = z.infer<typeof checkout>
-const historyItem = z.object({ label: z.string(), time: z.number() })
+const historyItem = z.object({ label: z.string(), time: z.number(), seq: z.int().nonnegative().optional() })
+const contextUsage = z.object({
+  model: z.string(), count: z.number(), capacity: z.number().optional(),
+  composition: z.object({ systemTokens: z.number(), toolsTokens: z.number(), messageTokens: z.number() }).optional(),
+  tools: z.string().array(), skills: z.string().array(),
+})
+export type ContextUsage = z.infer<typeof contextUsage>
+const receipt = historyItem.required().extend({
+  result: z.union([z.string(), contextUsage]),
+  failed: z.boolean().optional(),
+  jobId: z.string().optional(),
+})
+export type Receipt = z.infer<typeof receipt>
 export type HistoryItem = Prompt & { time: number }
 export const projects = defineDomain({
   name: 'tui_projects', version: 1, layout: 'per-record',
@@ -26,9 +40,38 @@ export const projects = defineDomain({
     sessions: domainTable<SessionId, Checkout>(checkout),
     archived: domainTable<SessionId, boolean>(z.boolean()),
     commands: domainTable<SessionId, z.infer<typeof historyItem>[]>(historyItem.array()),
+    receipts: domainTable<SessionId, Receipt[]>(receipt.array()),
   },
 })
 export type ProjectStore = Domain<typeof projects>
+
+function localHistory(store: ProjectStore, id: SessionId, events: readonly SessionEvent[]): Receipt[] {
+  // 旧版只保存输入和时间。按时间定位旧 Shell 输入，保留当时实际记录的内容。
+  const legacy: Receipt[] = []
+  let seq = 0
+  for (const item of store.table('commands').get(id) ?? []) {
+    if (item.seq !== undefined || !item.label.startsWith('!')) continue
+    while (seq < events.length && events[seq]!.time <= item.time) seq++
+    legacy.push({ ...item, seq, result: '旧记录只保存了命令' })
+  }
+  const receipts = store.table('receipts').get(id) ?? []
+  return legacy.length ? legacy.concat(receipts) : receipts
+}
+
+export function replay(transcript: Transcript, store: ProjectStore, id: SessionId, events: readonly SessionEvent[]): void {
+  const settled = new Map<string, JobSettledData>()
+  for (const event of events) {
+    if (event.type === 'job/settled' && event.data.owner === id) settled.set(event.data.jobId, event.data)
+  }
+  let index = 0
+  for (const item of localHistory(store, id, events)) {
+    while (index < item.seq && index < events.length) transcript.push(events[index++]!)
+    const job = item.jobId && settled.get(item.jobId)
+    if (job) transcript.receipt({ ...item, result: '后台任务 · ' + jobSummary(job), failed: jobFailed(job) })
+    else transcript.receipt(item)
+  }
+  while (index < events.length) transcript.push(events[index++]!)
+}
 
 export function inputHistory(events: readonly SessionEvent[], local: HistoryItem[] = []): HistoryItem[] {
   const entries = [...local]
@@ -97,7 +140,9 @@ export async function sessionList(ctx: Context, store: ProjectStore, current?: S
     if (!current && store.table('archived').get(header.id)) continue
     const { events } = await ctx.sessionQuery.readSession(header.id)
     const first = events.find(e => e.type === 'user/message' && e.data.source.kind === 'user')
-    const label = foldSessionTitle(events)?.title ?? (first?.type === 'user/message' ? messagePrompt(first.data.content).label : undefined)
+    const local = localHistory(store, header.id, events)
+    const label = foldSessionTitle(events)?.title ?? (first?.type === 'user/message' ? messagePrompt(first.data.content).label
+      : local.find(item => item.label.startsWith('!'))?.label)
     if (label === undefined) continue
     const lastMove = events.findLast(e => e.type === 'workspace-root/change')
     const cwd = lastMove?.data.cwd ?? header.cwd!
@@ -109,7 +154,8 @@ export async function sessionList(ctx: Context, store: ProjectStore, current?: S
       project = { root, common }
       locations.set(cwd, project)
     }
-    sessions.push({ id: header.id, label: label || header.id, cwd, project, updated: events.at(-1)?.time ?? header.createdAt })
+    const updated = Math.max(events.at(-1)?.time ?? header.createdAt, local.at(-1)?.time ?? 0)
+    sessions.push({ id: header.id, label: label || header.id, cwd, project, updated })
   }
   return sessions.sort((a, b) => b.updated - a.updated)
 }
@@ -199,7 +245,7 @@ export async function chooseSession(
       const { events } = await ctx.sessionQuery.readSession(entry.id)
       const preview = new Transcript(agent, ctx.tools)
       preview.configure(prefs, false)
-      for (const event of events) preview.push(event)
+      replay(preview, store, entry.id, events)
       const info = [entry.label, relativeTime(entry.updated), entry.project.branch, entry.cwd].filter(Boolean).join(' · ')
       return width => [muted(plain(info)), '', ...preview.render(width, false)]
     },
