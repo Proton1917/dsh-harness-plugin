@@ -14,6 +14,8 @@ export interface Choice {
   next?: boolean
 }
 
+type DialogFocus = 'tabs' | 'search' | 'list'
+
 export interface DialogSpec {
   title: string
   items: Choice[]
@@ -30,18 +32,24 @@ export interface DialogSpec {
   pick?: (index: number) => boolean | 'next'
   freeText?: boolean
   initialText?: string
-  action?: (key: string, index: number, filtering: boolean) => boolean | 'submit'
+  action?: (key: string, index: number, filtering: boolean) => boolean | 'submit' | 'close'
   wheel?: (delta: number) => void
   confirmEmpty?: boolean
+  clickKey?: ' '
   sessionOnly?: boolean
   description?: (width: number, index: number) => string[]
   followOutput?: boolean
   adjust?: (index: number, delta: number) => void
   tabs?: boolean
+  tabBar?: {
+    labels: readonly string[]
+    index: number
+    select: (index: number) => void
+  }
   onBack?: () => void
   onEdit?: () => void
   preview?: (index: number) => Promise<(width: number) => string[]>
-  footer?: (index: number, filtering: boolean) => string
+  footer?: (index: number, filtering: boolean, focus: DialogFocus) => string
 }
 
 export interface Answer {
@@ -64,6 +72,9 @@ export class Dialog {
   private optionTop = 0
   private readonly optionRows: number[] = []
   private canScroll = false
+  private tabFocused = false
+  private tabRanges: { start: number; end: number }[] = []
+  private searchRow: number | undefined
 
   constructor(private readonly spec: DialogSpec, private readonly finish: (answer?: Answer) => void,
     private readonly redraw: () => void) {
@@ -76,6 +87,7 @@ export class Dialog {
     }
     this.filtering = !!spec.searchFirst && !!spec.search && spec.initial === undefined
     this.editing = !spec.items.length && !!spec.freeText
+    this.tabFocused = !!spec.tabBar && !spec.search
   }
 
   private makeField(): Input {
@@ -114,6 +126,53 @@ export class Dialog {
     this.scroll = 0
   }
 
+  private selectTab(index: number): void {
+    const bar = this.spec.tabBar!
+    this.tabFocused = true
+    if (index === bar.index) return
+    const previous = this.spec.items
+    bar.select(index)
+    this.changePage(previous)
+    this.scroll = 0
+  }
+
+  private handleTabInput(data: string): boolean {
+    const { tabBar, search } = this.spec
+    if (!tabBar) return false
+    const tab = matchesKey(data, 'tab')
+    const shiftTab = matchesKey(data, 'shift+tab')
+    if (tab || shiftTab) {
+      const count = tabBar.labels.length
+      this.selectTab((tabBar.index + (shiftTab ? -1 : 1) + count) % count)
+      return true
+    }
+    if (this.tabFocused && (matchesKey(data, 'left') || matchesKey(data, 'right'))) {
+      const delta = matchesKey(data, 'left') ? -1 : 1
+      this.selectTab(Math.max(0, Math.min(tabBar.labels.length - 1, tabBar.index + delta)))
+      return true
+    }
+    if (!search) return false
+    const down = matchesKey(data, 'down') || matchesKey(data, 'ctrl+n')
+    const up = matchesKey(data, 'up') || matchesKey(data, 'ctrl+p')
+    if (this.tabFocused) {
+      if (down || data === '/') {
+        this.tabFocused = false
+        this.filtering = true
+      }
+      return true
+    }
+    if (up && this.filtering) {
+      this.tabFocused = true
+      return true
+    }
+    if (up && this.focus === 0) {
+      this.filtering = true
+      return true
+    }
+    if (down && !this.filtering && this.focus === this.rows.length - 1) return true
+    return false
+  }
+
   private submit(sessionOnly = false, index = this.index): void {
     const text = this.editing ? this.field.getValue().trim() : ''
     if (this.editing && !text) return
@@ -145,7 +204,12 @@ export class Dialog {
       return
     }
     if (escape) {
-      if (this.filtering && (spec.searchOnType || this.field.getValue())) return this.clearSearch()
+      if (spec.tabBar && !this.tabFocused && this.filtering && this.field.getValue()) {
+        this.clearSearch()
+        this.filtering = true
+        return
+      }
+      if (!spec.tabBar && this.filtering && (spec.searchOnType || this.field.getValue())) return this.clearSearch()
       if (this.editing && spec.items.length) this.editing = false
       else {
         spec.onBack?.()
@@ -153,6 +217,7 @@ export class Dialog {
       }
       return
     }
+    if (this.handleTabInput(data)) return
     if (this.editing) {
       if (matchesKey(data, 'enter')) this.submit()
       else this.field.handleInput(data)
@@ -178,6 +243,7 @@ export class Dialog {
       }
     }
     const action = spec.action?.(data, this.index, this.filtering)
+    if (action === 'close') return this.finish()
     if (action === 'submit') return this.submit()
     if (action) return
     if (spec.searchOnType && !this.filtering && (data === '/' || matchesKey(data, 'ctrl+f'))) {
@@ -268,12 +334,25 @@ export class Dialog {
       else this.handleInput((event.wheelDelta ?? 0) > 0 ? '\x1b[B' : '\x1b[A')
       return { handled: true, render: true }
     }
+    if (event.type !== 'click' || event.button !== 'left') return undefined
+    if (event.y === 1 && this.spec.tabBar) {
+      const tab = this.tabRanges.findIndex(({ start, end }) => event.x >= start && event.x < end)
+      if (tab < 0) return undefined
+      this.selectTab(tab)
+      return { handled: true, render: true }
+    }
+    if (event.y === this.searchRow && this.spec.tabBar) {
+      this.tabFocused = false
+      this.filtering = true
+      return { handled: true, render: true }
+    }
     const focus = this.optionRows[event.y - this.optionTop]
-    if (focus === undefined || event.type !== 'click' || event.button !== 'left') return undefined
+    if (focus === undefined) return undefined
     if (this.spec.nextScope && event.x > this.listWidth + 1) return undefined
     this.focus = focus
+    this.tabFocused = false
     if (this.spec.searchFirst || this.spec.preview) this.filtering = false
-    this.handleInput('\r')
+    this.handleInput(this.spec.clickKey ?? '\r')
     return { handled: true, render: true }
   }
 
@@ -322,16 +401,30 @@ export class Dialog {
     const { spec } = this
     const inner = Math.max(1, width - 4)
     const title = ['  ' + accent(bold(spec.title))]
+    const { tabBar } = spec
+    this.tabRanges = []
+    if (tabBar) {
+      let start = visibleWidth(title[0]!) + 2
+      const labels = tabBar.labels.map((label, i) => {
+        const end = start + visibleWidth(label)
+        this.tabRanges.push({ start, end })
+        start = end + 3
+        if (i !== tabBar.index) return muted(label)
+        return this.tabFocused ? CURSOR_MARKER + selected(label) : accent(label)
+      })
+      title[0] += '  ' + labels.join('   ')
+    }
     const rows: string[] = []
     const preview = this.preview
     const choices = spec.items
     const items = this.rows.map(i => choices[i]!)
     if (spec.freeText) items.push({ label: '其他回答' })
-    const guide = preview ? '↑/↓ 滚动 · Enter 恢复 · Esc 返回' : spec.footer?.(this.index, this.filtering) ??
+    const fieldFocused = !this.tabFocused && (this.filtering || !(spec.searchFirst || spec.preview))
+    const guide = preview ? '↑/↓ 滚动 · Enter 恢复 · Esc 返回' :
+      spec.footer?.(this.index, this.filtering, this.tabFocused ? 'tabs' : this.filtering ? 'search' : 'list') ??
       (this.editing ? 'Enter 提交 · Esc 返回' : '↑/↓ 选择 · Enter 确认 · Esc 取消')
     const footer = wrap(guide, inner).slice(0, 2).map(s => muted('  ' + s))
-    const searching = spec.search && (!spec.searchOnType || this.filtering)
-    const fieldFocused = this.filtering || !(spec.searchFirst || spec.preview)
+    const searching = spec.search && (!!tabBar || !spec.searchOnType || this.filtering)
     const field: string[] = []
     if (!preview && (searching || this.editing)) {
       if (fieldFocused) field.push(...this.field.render(inner).map(s => '  ' + s))
@@ -366,7 +459,7 @@ export class Dialog {
           rows.push('  ' + selected(label) + item.input.render(room)[0])
         } else {
           const draft = item.input?.getValue()
-          rows.push('  ' + (active ? (searching && fieldFocused ? '' : CURSOR_MARKER) + selected(label) : label) + summary
+          rows.push('  ' + (active ? (this.tabFocused || (searching && fieldFocused) ? '' : CURSOR_MARKER) + selected(label) : label) + summary
             + (draft ? '  ' + plain(draft) : ''))
         }
         this.optionRows.push(number)
@@ -392,6 +485,7 @@ export class Dialog {
     if (detail.length) title.push(...detail.slice(this.scroll, this.scroll + space).map(s => '  ' + s))
     if (detail.length > space) title.push(muted('  PgUp/PgDn 滚动 · ' + (this.scroll + space) + '/' + detail.length))
     this.optionTop = 2 + title.length + field.length
+    this.searchRow = searching && !preview ? 2 + title.length : undefined
     return [line('▔'.repeat(width)), ...title, '', ...field, ...rows, ...extra, '', ...footer].map(s => fit(s, width))
   }
 }

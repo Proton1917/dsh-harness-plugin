@@ -12,6 +12,7 @@ import { compactCount, elapsedLabel } from './activity.ts'
 import type { Dialogs } from './dialog.ts'
 import type { DisplayStore } from './preferences.ts'
 import { messagePrompt } from './prompt.ts'
+import { resumable, type ProjectStore } from './session-menu.ts'
 import { bad, bold, markdown, muted, plain } from './style.ts'
 import { copyReply } from './terminal-actions.ts'
 import { content } from './transcript.ts'
@@ -211,6 +212,28 @@ export async function exportSession(session: Session, cwd: string, dialogs: Dial
   return '已导出到 ' + file
 }
 
+function recordUsage(byModel: Map<string, TokenUsage>, event: Extract<SessionEvent, { type: 'assistant/message' | 'compaction/summary' }>): void {
+  const { usage } = event.data
+  if (!usage) return
+  const { provider, model } = event.type === 'assistant/message' ? event.data.message.source : event.data
+  const key = plain(provider + '/' + model)
+  const total = byModel.get(key) ?? { inputTokens: 0, outputTokens: 0 }
+  total.inputTokens += usage.inputTokens
+  total.outputTokens += usage.outputTokens
+  total.cacheReadTokens = (total.cacheReadTokens ?? 0) + (usage.cacheReadTokens ?? 0)
+  total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+  byModel.set(key, total)
+}
+
+function usageByModel(byModel: Map<string, TokenUsage>): string[] {
+  if (!byModel.size) return ['暂无用量记录']
+  return [...byModel].flatMap(([model, total]) => [
+    model,
+    '  输入 ' + compactCount(total.inputTokens) + ' · 输出 ' + compactCount(total.outputTokens)
+      + ' · 缓存读取 ' + compactCount(total.cacheReadTokens ?? 0) + ' · 缓存写入 ' + compactCount(total.cacheWriteTokens ?? 0),
+  ])
+}
+
 export async function usageRows(agent: Agent) {
   const session = agent.session
   const byModel = new Map<string, TokenUsage>()
@@ -227,25 +250,73 @@ export async function usageRows(agent: Agent) {
     if (e.type !== 'assistant/message' && e.type !== 'compaction/summary') continue
     if (e.type === 'assistant/message' && started) apiTime += e.time - started
     requests++
-    const usage = e.data.usage
-    if (!usage) continue
-    const { provider, model } = e.type === 'assistant/message' ? e.data.message.source : e.data
-    const key = plain(provider + '/' + model)
-    const total = byModel.get(key) ?? { inputTokens: 0, outputTokens: 0 }
-    total.inputTokens += usage.inputTokens
-    total.outputTokens += usage.outputTokens
-    total.cacheReadTokens = (total.cacheReadTokens ?? 0) + (usage.cacheReadTokens ?? 0)
-    total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
-    byModel.set(key, total)
+    recordUsage(byModel, e)
   }
-  const usage = [bold('本次会话'), '模型用时    ' + elapsedLabel(apiTime), '', bold('各模型用量')]
-  for (const [model, total] of byModel) {
-    usage.push(model, '  输入 ' + compactCount(total.inputTokens) + ' · 输出 ' + compactCount(total.outputTokens)
-      + ' · 缓存读取 ' + compactCount(total.cacheReadTokens!) + ' · 缓存写入 ' + compactCount(total.cacheWriteTokens!))
-  }
-  if (!byModel.size) usage.push('暂无用量记录')
-  usage.push('', muted('用量来自模型回复和摘要记录，费用以提供方账单为准。'))
+  const usage = [bold('本次会话'), '模型用时    ' + elapsedLabel(apiTime),
+    '会话时长    ' + elapsedLabel(Date.now() - session.header.createdAt), '', bold('各模型用量'),
+    ...usageByModel(byModel), '', muted('用量来自模型回复和摘要记录，费用以提供方账单为准。')]
   const counts = [bold('本次会话'), '对话轮次    ' + turns, '回复与摘要  ' + requests, '工具调用    ' + tools,
     '会话时长    ' + elapsedLabel(Date.now() - session.header.createdAt)]
   return { usage, counts }
+}
+
+export async function terminalHistoryStats(ctx: Context, store: ProjectStore, signal: AbortSignal): Promise<string[]> {
+  const daily = new Map<string, { turns: number; commands: number; receipts: number }>()
+  const models = new Map<string, TokenUsage>()
+  const date = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
+  let sessions = 0
+  let turns = 0
+  let commands = 0
+  let receipts = 0
+  let unread = 0
+  const dayAt = (time: number) => {
+    const key = date.format(time)
+    const day = daily.get(key) ?? { turns: 0, commands: 0, receipts: 0 }
+    daily.set(key, day)
+    return day
+  }
+  for (const { header, formatStatus } of await ctx.sessionQuery.listSessions(signal)) {
+    if (!resumable(header)) continue
+    signal.throwIfAborted()
+    if (formatStatus === 'migration-required') {
+      unread++
+      continue
+    }
+    const { events, inheritedEventCount } = await ctx.sessionQuery.readSession(header.id)
+    let activity = false
+    for (let i = inheritedEventCount; i < events.length; i++) {
+      const event = events[i]!
+      if (event.type === 'turn/start') {
+        activity = true
+        dayAt(event.time).turns++
+        turns++
+      } else if (event.type === 'assistant/message' || event.type === 'compaction/summary') {
+        recordUsage(models, event)
+      } else if (event.type === 'command/run') {
+        activity = true
+        dayAt(event.time).commands++
+        commands++
+      }
+    }
+    for (const { time } of store.table('receipts').get(header.id) ?? []) {
+      activity = true
+      dayAt(time).receipts++
+      receipts++
+    }
+    if (activity) sessions++
+  }
+  const rows = [bold('终端会话历史')]
+  if (sessions) {
+    rows.push('会话 ' + sessions + ' · 活跃天数 ' + daily.size + ' · 对话轮次 ' + turns,
+      'DSH 命令 ' + commands + ' · 终端回执 ' + receipts, '', bold('最近 7 天'))
+    const now = new Date()
+    for (let ago = 6; ago >= 0; ago--) {
+      const label = date.format(new Date(now.getFullYear(), now.getMonth(), now.getDate() - ago))
+      const day = daily.get(label)
+      rows.push(label + '    对话 ' + (day?.turns ?? 0) + ' · DSH 命令 ' + (day?.commands ?? 0) + ' · 终端回执 ' + (day?.receipts ?? 0))
+    }
+    rows.push('', bold('历史模型用量'), ...usageByModel(models))
+  } else rows.push('暂无终端会话活动')
+  if (unread) rows.push('', muted(unread + ' 个会话使用待迁移的格式'))
+  return rows
 }

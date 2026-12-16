@@ -153,20 +153,26 @@ export async function approve(dialogs: Dialogs, req: ApprovalRequestEvent, trans
 
 export async function help(dialogs: Dialogs, commands: Choice[], skills: Choice[], query = '') {
   let tab = query ? 1 : 0
-  const pages = [[], commands.filter(c => !skills.includes(c)).sort((a, b) => a.label.localeCompare(b.label)), skills]
+  const skillLabels = new Set(skills.map(skill => skill.label))
+  const pages = [[], commands.filter(c => !skillLabels.has(c.label)).sort((a, b) => a.label.localeCompare(b.label)), skills]
   const result = await dialogs.open({
-    get title() {
-      return '帮助  ' + ['常规', '命令', '技能'].map((s, i) => i === tab ? accent(s) : muted(s)).join('   ')
+    title: '帮助',
+    tabBar: {
+      labels: ['常规', '命令', '技能'],
+      get index() { return tab },
+      select(index) { tab = index },
     },
     get items() { return pages[tab]! },
     get search() { return tab === 0 ? undefined : '输入关键词搜索' },
-    pageSize: 22, tabs: true, searchFirst: 'submit', initialText: query,
-    adjust: (_, delta) => { tab = (tab + delta + pages.length) % pages.length },
+    pageSize: 22, searchFirst: 'submit', searchOnType: true, initialText: query,
     description: width => tab === 0 ? [
       '', '点击工具摘要展开，再点详情收起。Ctrl+O 查看整段对话的详细记录。', '', '快捷键', ...shortcutRows(width),
     ] : [],
-    footer: (_, searching) => searching ? '↓ 选择 · Enter 放入输入框 · Tab 切换 · Esc 清除搜索或关闭'
-      : (tab ? '↑/↓ 选择 · Enter 放入输入框 · ' : '') + '←/→ 切换 · Esc 关闭',
+    footer: (_, __, focus) => {
+      if (focus === 'search') return '↓ 选择 · ↑ 返回页签 · Enter 放入输入框 · Esc 清除搜索或关闭'
+      if (focus === 'list') return '↑/↓ 选择 · / 搜索 · Enter 放入输入框 · Esc 关闭'
+      return (tab ? '↓ 搜索 · ' : '') + '←/→ 切换 · Esc 关闭'
+    },
   })
   return result && pages[tab]![result.index]?.label
 }
@@ -184,6 +190,14 @@ export async function availableModels(ctx: Context, current: ModelSelection): Pr
 
 export async function chooseModel(ctx: Context, agent: Agent, dialogs: Dialogs, target = ''): Promise<string> {
   const current = agent.model.current()!
+  const picked = await pickModel(ctx, current, dialogs, target)
+  if (!picked) return '保留当前模型 ' + current.model
+  if (!picked.sessionOnly) await ctx.agentDefaultModel.saveSelection(picked.selection)
+  agent.model.select(picked.selection)
+  return picked.label + (picked.sessionOnly ? ' · 本次会话' : ' · 已设为终端默认模型')
+}
+
+export async function pickModel(ctx: Context, current: ModelSelection, dialogs: Dialogs, target: string, child?: string) {
   const models = await availableModels(ctx, current)
   const same = (m: LlmModelInfo) => m.id === current.model && m.provider === current.provider
   const positions = models.map(m => {
@@ -199,10 +213,11 @@ export async function chooseModel(ctx: Context, agent: Agent, dialogs: Dialogs, 
     index = models.indexOf(matches[0]!)
   } else {
     const answer = await dialogs.open({
-      title: '选择模型', initial: Math.max(0, models.findIndex(same)), numbered: true, sessionOnly: true,
+      title: child ? '子代理模型 · ' + child : '选择模型',
+      initial: Math.max(0, models.findIndex(same)), numbered: true, sessionOnly: !child,
       search: '搜索模型或提供方', searchOnType: true,
       items: models.map(m => ({ label: m.name || m.id, description: m.provider + ' · ' + m.id, current: same(m) })),
-      description: () => [muted(current.provider === fastProvider
+      description: () => [muted(child ? '本次选择仅影响这个子代理。' : current.provider === fastProvider
         ? 'Fast mode 随会话保存。选择其他模型会退出 Fast mode。'
         : '回车将选择保存为终端默认模型，按 s 只用于本次会话。')],
       adjust(i, delta) {
@@ -216,22 +231,19 @@ export async function chooseModel(ctx: Context, agent: Agent, dialogs: Dialogs, 
         const hint = models[i]?.reasoning?.defaultEffort === level.id ? '（默认）' : ''
         return ['', accent(icon + ' ' + level.name + hint) + muted('  ←/→ 调整推理强度')]
       },
-      footer: (i, searching) => searching
+      footer: (i, searching) => child ? '↑/↓ 选择 · / 搜索 · Enter 确认 · Esc 返回' : searching
         ? '↑/↓ 选择 · Ctrl+S 本次使用 · Enter 确认 · Esc 返回列表'
         : '↑/↓ 选择 · / 搜索 · ' + (models[i]?.provider === fastProvider
           ? 'Enter 本次使用 · Esc 取消' : 's 本次使用 · Enter 保存 · Esc 取消'),
     })
-    if (!answer) return '保留当前模型 ' + current.model
+    if (!answer) return
     index = answer.index
     sessionOnly = answer.sessionOnly
   }
   const entry = models[index]!
   const effort = selectedLevel(index)
   const selection: ModelSelection = { provider: entry.provider, model: entry.id, ...(effort ? { reasoningEffort: effort.id } : {}) }
-  if (entry.provider === fastProvider) sessionOnly = true
-  if (!sessionOnly) await ctx.agentDefaultModel.saveSelection(selection)
-  agent.model.select(selection)
-  return entry.name + (effort ? ' · ' + effort.name : '') + (sessionOnly ? ' · 本次会话' : ' · 已设为终端默认模型')
+  return { selection, label: entry.name + (effort ? ' · ' + effort.name : ''), sessionOnly: !!child || sessionOnly || entry.provider === fastProvider }
 }
 
 interface TurnChoice {

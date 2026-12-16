@@ -45,10 +45,9 @@ index 577a578a838815382d14447f8581826e618f1f1d..2b3f5218b75c65afcf062a2bce90067e
       * Normalize text for editor storage:
       * - Normalize line endings (\r\n and \r -> \n)
 diff --git a/dist/components/editor.js b/dist/components/editor.js
-index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a45515a0a 100644
 --- a/dist/components/editor.js
 +++ b/dist/components/editor.js
-@@ -8,13 +8,14 @@ import { findWordBackward, findWordForward } from "../word-navigation.js";
+@@ -8,13 +8,14 @@
  import { SelectList } from "./select-list.js";
  const graphemeSegmenter = getGraphemeSegmenter();
  const wordSegmenter = getWordSegmenter();
@@ -67,7 +66,7 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
  }
  /**
   * A segmenter that wraps Intl.Segmenter and merges graphemes that fall
-@@ -25,14 +26,13 @@ function isPasteMarker(segment) {
+@@ -25,14 +26,13 @@
   */
  function segmentWithMarkers(text, baseSegmenter, validIds) {
      // Fast path: no paste markers in the text or no valid IDs.
@@ -85,7 +84,16 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
              continue;
          markers.push({ start: m.index, end: m.index + m[0].length });
      }
-@@ -260,6 +260,11 @@ export class Editor {
+@@ -252,14 +252,15 @@
+     jumpMode = null;
+     // Preferred visual column for vertical cursor movement (sticky column)
+     preferredVisualCol = null;
+-    // When the cursor is snapped to the start of an atomic segment, e.g. a
+-    // paste marker, cursorCol no longer reflects where the cursor would have
+-    // landed. This field stores the pre-snap cursorCol so that the next
+-    // vertical move can resolve it to a visual column on whatever VL it belongs
+-    // to.
++    // 记录吸附前的文本偏移和字素内列数，以便换行或缩放后计算目标列。
      snappedFromCursorCol = null;
      // Undo support
      undoStack = new UndoStack();
@@ -97,7 +105,7 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
      onSubmit;
      onChange;
      disableSubmit = false;
-@@ -643,7 +648,7 @@ export class Editor {
+@@ -643,7 +644,7 @@
              return;
          }
          if (kb.matches(data, "tui.editor.deleteWordBackward")) {
@@ -106,7 +114,7 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
              return;
          }
          if (kb.matches(data, "tui.editor.deleteWordForward")) {
-@@ -881,12 +886,7 @@ export class Editor {
+@@ -881,12 +882,7 @@
          return this.state.lines.join("\n");
      }
      expandPasteMarkers(text) {
@@ -120,7 +128,7 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
      }
      /**
       * Get text with paste markers expanded to their actual content.
-@@ -898,9 +898,27 @@ export class Editor {
+@@ -898,9 +894,27 @@
      getLines() {
          return [...this.state.lines];
      }
@@ -148,7 +156,7 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
      setText(text) {
          this.cancelAutocomplete();
          this.lastAction = null;
-@@ -919,14 +937,14 @@ export class Editor {
+@@ -919,14 +933,14 @@
       * Used for programmatic insertion (e.g., clipboard image markers).
       * This is atomic for undo - single undo restores entire pre-insert state.
       */
@@ -165,7 +173,7 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
      }
      /**
       * Normalize text for editor storage:
-@@ -941,19 +959,19 @@ export class Editor {
+@@ -941,19 +955,19 @@
       * Does not push undo snapshots or trigger autocomplete - caller is responsible.
       * Normalizes line endings and calls onChange once at the end.
       */
@@ -188,7 +196,7 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
          }
          else {
              // Multi-line insertion
-@@ -1066,17 +1084,22 @@ export class Editor {
+@@ -1066,17 +1080,22 @@
          }
          // Split into lines to check for large paste
          const pastedLines = filteredText.split("\n");
@@ -217,7 +225,7 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
              this.insertTextAtCursorInternal(marker);
              return;
          }
-@@ -1164,7 +1187,7 @@ export class Editor {
+@@ -1164,7 +1183,7 @@
                      const x = Number(idGroup);
                      if (x <= targetId)
                          return fullMatch;
@@ -226,7 +234,116 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
                  }));
              }
              line = this.state.lines[this.state.cursorLine] || "";
-@@ -1391,7 +1414,7 @@ export class Editor {
+@@ -1222,67 +1241,56 @@
+         const targetVL = visualLines[targetVisualLine];
+         if (!(currentVL && targetVL))
+             return;
+-        // When the cursor was snapped to a segment start, resolve the pre-snap
+-        // position against the VL it belongs to. This gives the correct visual
+-        // column even after a resize reshuffles VLs.
+-        let currentVisualCol;
+-        if (this.snappedFromCursorCol !== null) {
+-            const vlIndex = this.findVisualLineAt(visualLines, currentVL.logicalLine, this.snappedFromCursorCol);
+-            currentVisualCol = this.snappedFromCursorCol - visualLines[vlIndex].startCol;
+-        }
+-        else {
+-            currentVisualCol = this.state.cursorCol - currentVL.startCol;
+-        }
+-        // For non-last segments, clamp to length-1 to stay within the segment
++        const sourceLine = this.state.lines[currentVL.logicalLine];
++        const logicalLine = this.state.lines[targetVL.logicalLine];
++        const snapped = this.snappedFromCursorCol;
++        const sourceOffset = snapped?.offset ?? this.state.cursorCol;
++        const sourceStart = snapped
++            ? visualLines[this.findVisualLineAt(visualLines, currentVL.logicalLine, sourceOffset)].startCol
++            : currentVL.startCol;
++        const currentVisualCol = visibleWidth(sourceLine.slice(sourceStart, sourceOffset)) + (snapped?.cells ?? 0);
++        const targetEnd = targetVL.startCol + targetVL.length;
+         const isLastSourceSegment = currentVisualLine === visualLines.length - 1 ||
+             visualLines[currentVisualLine + 1]?.logicalLine !== currentVL.logicalLine;
+-        const sourceMaxVisualCol = isLastSourceSegment ? currentVL.length : Math.max(0, currentVL.length - 1);
++        const sourceWidth = visibleWidth(sourceLine.slice(currentVL.startCol, currentVL.startCol + currentVL.length));
++        const sourceMaxVisualCol = isLastSourceSegment ? sourceWidth : Math.max(0, sourceWidth - 1);
+         const isLastTargetSegment = targetVisualLine === visualLines.length - 1 ||
+             visualLines[targetVisualLine + 1]?.logicalLine !== targetVL.logicalLine;
+-        const targetMaxVisualCol = isLastTargetSegment ? targetVL.length : Math.max(0, targetVL.length - 1);
+-        const moveToVisualCol = this.computeVerticalMoveColumn(currentVisualCol, sourceMaxVisualCol, targetMaxVisualCol);
+-        // Set cursor position
+-        this.state.cursorLine = targetVL.logicalLine;
+-        const targetCol = targetVL.startCol + moveToVisualCol;
+-        const logicalLine = this.state.lines[targetVL.logicalLine] || "";
+-        this.state.cursorCol = Math.min(targetCol, logicalLine.length);
+-        // Snap cursor to atomic segment boundary (e.g. paste markers)
+-        // so the cursor never lands in the middle of a multi-grapheme unit.
+-        // Single-grapheme segments don't need snapping.
+-        const segments = [...this.segment(logicalLine, "grapheme")];
+-        for (const seg of segments) {
+-            if (seg.index > this.state.cursorCol)
++        const targetWidth = visibleWidth(logicalLine.slice(targetVL.startCol, targetEnd));
++        const targetMaxVisualCol = isLastTargetSegment ? targetWidth : Math.max(0, targetWidth - 1);
++        let remaining = this.computeVerticalMoveColumn(currentVisualCol, sourceMaxVisualCol, targetMaxVisualCol);
++        for (const seg of this.segment(logicalLine, "grapheme")) {
++            const segEnd = seg.index + seg.segment.length;
++            if (segEnd <= targetVL.startCol)
++                continue;
++            if (seg.index >= targetEnd)
+                 break;
+-            if (seg.segment.length <= 1)
++            const start = Math.max(seg.index, targetVL.startCol);
++            const size = visibleWidth(logicalLine.slice(start, Math.min(segEnd, targetEnd)));
++            if (remaining >= size) {
++                remaining -= size;
+                 continue;
+-            if (this.state.cursorCol < seg.index + seg.segment.length) {
+-                const isContinuation = seg.index < targetVL.startCol;
+-                const isMovingDown = targetVisualLine > currentVisualLine;
+-                if (isContinuation && isMovingDown) {
+-                    // The segment started on a previous visual line, and we
+-                    // already visited it on the way down. Skip all remaining
+-                    // continuation VLs and land on the first VL past it.
+-                    const segEnd = seg.index + seg.segment.length;
+-                    let next = targetVisualLine + 1;
+-                    while (next < visualLines.length &&
+-                        visualLines[next].logicalLine === targetVL.logicalLine &&
+-                        visualLines[next].startCol < segEnd) {
+-                        next++;
+-                    }
+-                    if (next < visualLines.length) {
+-                        this.moveToVisualLine(visualLines, currentVisualLine, next);
+-                        return;
+-                    }
++            }
++            if (seg.index < targetVL.startCol && targetVisualLine > currentVisualLine) {
++                // 较窄的窗口可能让折叠粘贴占用多行，向下移动时跳过占用的其余行。
++                let next = targetVisualLine + 1;
++                while (next < visualLines.length &&
++                    visualLines[next].logicalLine === targetVL.logicalLine &&
++                    visualLines[next].startCol < segEnd) {
++                    next++;
+                 }
+-                // Snap to the start of the segment so it gets highlighted.
+-                // Store the pre-snap position so the next vertical move can
+-                // resolve it to the correct visual column.
+-                this.snappedFromCursorCol = this.state.cursorCol;
+-                this.state.cursorCol = seg.index;
+-                return;
++                if (next < visualLines.length) {
++                    this.moveToVisualLine(visualLines, currentVisualLine, next);
++                    return;
++                }
+             }
++            this.state.cursorLine = targetVL.logicalLine;
++            this.state.cursorCol = seg.index;
++            this.snappedFromCursorCol = remaining || start !== seg.index ? { offset: start, cells: remaining } : null;
++            return;
+         }
+-        // No snap occurred – we moved out of the atomic segment.
++        this.state.cursorLine = targetVL.logicalLine;
++        this.state.cursorCol = targetEnd;
+         this.snappedFromCursorCol = null;
+     }
+     /**
+@@ -1391,7 +1399,7 @@
              this.onChange(this.getText());
          }
      }
@@ -235,7 +352,7 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
          this.exitHistoryBrowsing();
          const currentLine = this.state.lines[this.state.cursorLine] || "";
          // If at start of line, behave like backspace at column 0 (merge with previous line)
-@@ -1413,8 +1436,27 @@ export class Editor {
+@@ -1413,8 +1421,27 @@
              // Save lastAction before cursor movement (moveWordBackwards resets it)
              const wasKill = this.lastAction === "kill";
              const oldCursorCol = this.state.cursorCol;
@@ -265,7 +382,16 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
              this.setCursorCol(oldCursorCol);
              const deletedText = currentLine.slice(deleteFrom, this.state.cursorCol);
              this.killRing.push(deletedText, { prepend: true, accumulate: wasKill });
-@@ -1753,9 +1795,15 @@ export class Editor {
+@@ -1589,7 +1616,7 @@
+                     // At end of last line - can't move, but set preferredVisualCol for up/down navigation
+                     const currentVL = visualLines[currentVisualLine];
+                     if (currentVL) {
+-                        this.preferredVisualCol = this.state.cursorCol - currentVL.startCol;
++                        this.preferredVisualCol = visibleWidth(currentLine.slice(currentVL.startCol, this.state.cursorCol));
+                     }
+                 }
+             }
+@@ -1753,9 +1780,15 @@
          }
      }
      pushUndoSnapshot() {
@@ -281,6 +407,14 @@ index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a
          this.exitHistoryBrowsing();
          const snapshot = this.undoStack.pop();
          if (!snapshot)
+@@ -1765,6 +1798,7 @@
+         this.pasteCounter = snapshot.pasteCounter;
+         this.lastAction = null;
+         this.preferredVisualCol = null;
++        this.snappedFromCursorCol = null;
+         if (this.onChange) {
+             this.onChange(this.getText());
+         }
 diff --git a/dist/components/stack.js b/dist/components/stack.js
 index 46c0ceb98a5d6aa8d3fa792825fd499b4424e00f..a6639c54d95166553e2aad7b1b89b0f7df84d0f8 100644
 --- a/dist/components/stack.js

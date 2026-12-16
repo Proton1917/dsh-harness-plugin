@@ -35,6 +35,12 @@ function spinner(ms: number, label: string): string {
   return brand(glyph + ' ') + text
 }
 
+export function compactionLine(started: number, width: number): string {
+  const ms = Date.now() - started
+  const text = '正在压缩对话…'
+  return fit((motion ? spinner(ms, text) : brand('✻ ' + text)) + muted(' (' + elapsedLabel(ms) + ')'), width)
+}
+
 export function pendingDot(started: number): string {
   return motion && Math.floor((Date.now() - started) / 600) % 2 ? ' ' : muted('⏺')
 }

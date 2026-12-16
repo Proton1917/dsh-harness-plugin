@@ -2,7 +2,7 @@ import { basename } from 'node:path'
 import { git, unavailable } from './git.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { JobSettledData } from '@deepseek-ai/dsh-jobs'
+import { JobId, type JobSettledData } from '@deepseek-ai/dsh-jobs'
 import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
@@ -40,6 +40,9 @@ export const projects = defineDomain({
   tables: {
     sessions: domainTable<SessionId, Checkout>(checkout),
     archived: domainTable<SessionId, boolean>(z.boolean()),
+    agents: domainTable<SessionId, { pinned: boolean; forkOf?: string | undefined }>(z.object({
+      pinned: z.boolean(), forkOf: z.string().optional(),
+    })),
     commands: domainTable<SessionId, z.infer<typeof historyItem>[]>(historyItem.array()),
     receipts: domainTable<SessionId, Receipt[]>(receipt.array()),
   },
@@ -59,20 +62,21 @@ function localHistory(store: ProjectStore, id: SessionId, events: readonly Sessi
   return legacy.length ? legacy.concat(receipts) : receipts
 }
 
-export function replay(transcript: Transcript, store: ProjectStore, id: SessionId, events: readonly SessionEvent[]): void {
-  const settled = new Map<string, JobSettledData>()
+export function replay(transcript: Transcript, store: ProjectStore, id: SessionId, events: readonly SessionEvent[]) {
+  const settled = new Map<JobId, JobSettledData>()
   for (const event of events) {
     if (event.type === 'job/settled' && event.data.owner === id) settled.set(event.data.jobId, event.data)
   }
   let index = 0
   for (const item of localHistory(store, id, events)) {
     while (index < item.seq && index < events.length) transcript.push(events[index++]!)
-    const job = item.jobId && settled.get(item.jobId)
+    const job = item.jobId && settled.get(JobId(item.jobId))
     if (job) transcript.receipt({ ...item, result: '后台任务 · ' + jobSummary(job), failed: jobFailed(job) })
     else if (item.jobId) transcript.receipt({ ...item, result: '已转到后台 · 最终状态未知' })
     else transcript.receipt(item)
   }
   while (index < events.length) transcript.push(events[index++]!)
+  return settled
 }
 
 export function inputHistory(events: readonly SessionEvent[], local: HistoryItem[] = []): HistoryItem[] {
@@ -144,7 +148,7 @@ export async function sessionList(ctx: Context, store: ProjectStore, current?: S
     const first = events.find(e => e.type === 'user/message' && e.data.source.kind === 'user')
     const local = localHistory(store, header.id, events)
     const label = foldSessionTitle(events)?.title ?? (first?.type === 'user/message' ? messagePrompt(first.data.content).label
-      : local.find(item => item.label.startsWith('!'))?.label)
+      : local.find(item => item.label.startsWith('!') || item.label.startsWith('/subtask '))?.label)
     if (label === undefined) continue
     const lastMove = events.findLast(e => e.type === 'workspace-root/change')
     const cwd = lastMove?.data.cwd ?? header.cwd!
@@ -168,6 +172,12 @@ async function rename(ctx: Context, dialogs: Dialogs, entry: Entry): Promise<boo
     footer: () => 'Enter 保存 · Esc 取消',
   })
   if (!answer?.text || entry.label === answer.text) return false
+  const live = ctx.agents.get(entry.id)
+  if (live) {
+    entry.label = ctx.sessionTitle.rename(live.session, answer.text).title
+    await ctx.sessions.flush(live.session)
+    return true
+  }
   const owner = await ctx.agents.resume({ resumeSessionId: entry.id, setup: presetSetup(ctx), agentOptions: ctx.agentDefaultModel.currentSelection() })
   try {
     const result = ctx.sessionTitle.rename(owner.agent.session, answer.text)
@@ -245,7 +255,7 @@ export async function chooseSession(
     preview: async i => {
       const entry = visible[i]!
       const { events } = await ctx.sessionQuery.readSession(entry.id)
-      const preview = new Transcript(agent, ctx.tools)
+      const preview = new Transcript(() => agent, ctx.tools)
       preview.configure(prefs, false)
       replay(preview, store, entry.id, events)
       const info = [entry.label, relativeTime(entry.updated), entry.project.branch, entry.cwd].filter(Boolean).join(' · ')

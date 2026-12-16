@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import type { SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { FileDiff, ReadResultView, ToolCallView, ToolDefinition, ToolResultView } from '@deepseek-ai/dsh-tools'
 import type { TodoItem } from '@deepseek-ai/dsh-tool-todo'
 import type {} from '@deepseek-ai/dsh-commands'
@@ -16,6 +16,7 @@ import { accent, bad, bold, brighten, expandedBackground, fit, good, markdown, m
 type Detail = 'summary' | 'expanded' | 'full'
 type Block = (width: number, detail: Detail) => string[]
 const outputPreview = 4
+const shellPreview = 3
 const diffPreview = 12
 
 // 按当前列宽保留各视图的排版。输入、滚动、状态动画都不重新折行和填充历史输出。
@@ -108,8 +109,11 @@ function answerText(raw: string, args: unknown): string {
 }
 
 function replyLines(text: string, width: number, detailed: boolean): string[] {
-  const lines = wrap(plain(text).trimEnd(), width - 5)
-  const shown = detailed ? lines : lines.slice(0, outputPreview)
+  return formatReply(wrap(plain(text).trimEnd(), width - 5), width, detailed, outputPreview)
+}
+
+function formatReply(lines: string[], width: number, detailed: boolean, preview: number): string[] {
+  const shown = detailed ? lines : lines.slice(0, preview)
   if (shown.length < lines.length) shown.push(fit('… 另有 ' + (lines.length - shown.length) + ' 行 · 点击展开', width - 5))
   return shown.map((value, i) => {
     const prefix = i === 0 ? '  ⎿  ' : '     '
@@ -276,7 +280,8 @@ export class Transcript {
   private readonly starts: number[] = []
   private lastWidth = 0
   private lastRows: string[] = []
-  private readonly folds = new Map<number, { open: boolean; preview: number }>()
+  private readonly folds = new Map<number, { open: boolean; preview: number; shell?: boolean; breaks?: number[] }>()
+  readonly commandBreaks = new Set<number>()
   private readonly targets: { start: number; end: number; position: number; labels?: string[] }[] = []
   private history: { width: number; detailed: boolean; revision: number; lines: string[] } | undefined
   private clock: Intl.DateTimeFormat | undefined
@@ -288,6 +293,8 @@ export class Transcript {
   private group: ToolGroup | undefined
   private readonly tools = new Map<string, ToolCall>()
   private readonly sideCommands = new Set<string>()
+  private readonly agentNames = new Map<SessionId, string>()
+  private readonly pendingJobs = new Map<string, number>()
   readonly activity = new Activity()
   private liveText = ''
   private reasoning = ''
@@ -300,7 +307,7 @@ export class Transcript {
   todos: TodoItem[] = []
   usage = 0
 
-  constructor(private readonly agent: Agent, private readonly registry: Context['tools'], private readonly redraw?: () => void) {}
+  constructor(private readonly scope: () => Agent, private readonly registry: Context['tools'], private readonly redraw?: () => void) {}
 
   configure({ duration, timeFormat, verbose }: Preferences, focus: boolean): void {
     this.verboseOutput = verbose
@@ -372,19 +379,47 @@ export class Transcript {
     this.add((width, detail) => detail === 'full' ? wrap(message, width).map(muted) : [])
   }
 
-  receipt({ label, result, output, failed, jobId }: Receipt): void {
+  receipt({ label, result, output, failed, jobId }: Receipt, pending = false): void {
     if (typeof result !== 'string') return this.context(label, result)
+    if (pending && jobId) this.pendingJobs.set(jobId, this.blocks.length)
     if (!output) return this.command(label, result, failed)
     const body = jobId ? result + '\n' + output : failed ? output + '\n' + result : output
     this.command(label, body, failed)
   }
 
-  private command(command: string, result: string, failed = false): void {
-    this.folds.set(this.blocks.length, { open: false, preview: outputPreview + 1 })
-    this.add((width, detail) => [
-      fit(plain(command.startsWith('!') ? '! ' + command.slice(1) : '❯ ' + command), width),
-      ...replyLines(result, width, detail !== 'summary').map(row => failed ? bad(plain(row)) : row),
-    ])
+  settleJob(id: string, label: string, result: string, output: string, failed: boolean): void {
+    const index = this.pendingJobs.get(id)
+    if (index === undefined) return
+    this.pendingJobs.delete(id)
+    this.command(label, output ? result + '\n' + output : result, failed, index)
+  }
+
+  private command(command: string, result: string, failed = false, index = this.blocks.length): void {
+    const shell = command.startsWith('!')
+    const preview = shell ? shellPreview : outputPreview
+    const fold = { open: false, preview: 0, shell, breaks: [] as number[] }
+    this.folds.set(index, fold)
+    const label = plain(shell ? command.slice(1) : command)
+    const body = plain(result).trimEnd()
+    this.history = undefined
+    this.blocks[index] = cachedBlock((width, detail) => {
+      // 保留原文换行的位置，行尾刚好填满终端时也能区分折行。
+      let offset = 0
+      if (detail === 'full') fold.breaks.length = 0
+      function commandLines(text: string, columns: number) {
+        if (detail !== 'full') return wrap(text, columns)
+        return text.split('\n').flatMap(line => {
+          const rows = wrap(line, columns)
+          offset += rows.length
+          fold.breaks.push(offset - 1)
+          return rows
+        })
+      }
+      const title = commandLines(label, width - 2).map((row, i) => (i ? '  ' : shell ? '! ' : '❯ ') + row)
+      fold.preview = title.length + preview
+      const output = formatReply(commandLines(body, width - 5), width, detail !== 'summary', preview)
+      return title.concat(failed ? output.map(row => bad(plain(row))) : output)
+    })
   }
 
   private context(command: string, { model, count, capacity, composition, tools, skills }: ContextUsage): void {
@@ -480,8 +515,33 @@ export class Transcript {
       case 'todo/write':
         this.todos = event.data.todos
         break
+      case 'subagent/catalog': {
+        const data = event.data
+        const label = ('name' in data && data.name) || data.label || data.childId
+        this.agentNames.set(data.childId, plain(label))
+        break
+      }
       case 'user/message':
         if (event.surfaceOp === 'append' && event.data.source.kind === 'user') this.user(messagePrompt(event.data.content), event.seq)
+        if (event.surfaceOp === 'append' && event.data.source.kind === 'agent-message') {
+          const blocks = event.data.content
+          const from = this.agentNames.get(event.data.source.senderSessionId)
+          const label = (from ? '@' + from : '代理消息') + ' · ' + plain(content(blocks.slice(1, 2)))
+          this.folds.set(this.blocks.length, { open: false, preview: 0 })
+          this.add((width, detail) => detail === 'summary' ? [fit(muted('⑂ ' + label), width)]
+            : wrap(muted('⑂ ' + plain(content(blocks))), width))
+        }
+        if (event.surfaceOp === 'append' && event.data.source.kind === 'subagent-settled') {
+          const source = event.data.source
+          const name = this.agentNames.get(source.senderSessionId)
+          const body = plain(content(event.data.content.slice(2)))
+          const title = source.stopReason === 'completed' ? good('已完成') :
+            source.stopReason === 'aborted' ? muted('已中断') : source.stopReason ? bad('提前结束') : '通知'
+          const label = '⑂ ' + (name ? '@' + name : '子代理') + ' ' + title
+          this.folds.set(this.blocks.length, { open: false, preview: 0 })
+          this.add((width, detail) => detail === 'summary' ? [fit(label + (body ? muted(' · ' + body) : ''), width)]
+            : [label, ...replyLines(body || plain(source.summary), width, true)])
+        }
         if (event.surfaceOp === 'append' && event.data.source.kind === 'tui-feedback') this.note(content(event.data.content))
         if (event.surfaceOp === 'append' && event.data.source.kind === 'tui-side-question') {
           const [question, answer] = event.data.content
@@ -491,7 +551,14 @@ export class Transcript {
         }
         break
       case 'compaction/summary':
-        this.command('对话摘要', content(event.data.summary))
+        this.folds.set(this.blocks.length, { open: false, preview: 0 })
+        this.add((width, detail) => {
+          const count = event.data.shadowedSeqs.length
+          const tokens = compactCount(event.data.shadowedTokenCount)
+          const label = fit(good('✻ 已压缩 ' + count + ' 条记录') + muted(' · 约 ' + tokens + ' tokens · 点击查看摘要'), width)
+          return detail === 'summary' ? [label] : [label, ...replyLines(plain(content(event.data.summary)), width, true)]
+        })
+        if (event.data.sourceCommandId) this.sideCommands.add(event.data.sourceCommandId)
         break
       case 'assistant/message': {
         this.reasoning = this.liveText = ''
@@ -514,7 +581,7 @@ export class Transcript {
       case 'tool/call': {
         const { callId, name, arguments: raw } = event.data
         const args = payload(raw)
-        const definition = this.registry.get(name, this.agent)
+        const definition = this.registry.get(name, this.scope())
         const pending = args === undefined ? undefined : definition?.presentCall?.(args)
         const activity = activities.get(name)
         if (!activity) this.finishGroup()
@@ -635,13 +702,20 @@ export class Transcript {
     if (this.history?.width === width && this.history.detailed === detailed && this.history.revision === styleRevision) return this.history.lines
     const lines: string[] = []
     this.targets.length = 0
+    this.commandBreaks.clear()
     this.starts.length = this.blocks.length
     const full = detailed || this.verboseOutput
     for (const [index, block] of this.blocks.entries()) {
       this.starts[index] = lines.length
       if (this.focus && !detailed && this.toolCards.has(index)) continue
-      const fold = full ? undefined : this.folds.get(index)
-      const rows = block(width, full ? 'full' : fold?.open ? 'expanded' : 'summary')
+      const item = this.folds.get(index)
+      // 最新一条 Shell 命令直接展示结果，后续消息到达时再收起。
+      const showFull = full || (item?.shell && index === this.blocks.length - 1)
+      const fold = showFull ? undefined : item
+      const rows = block(width, showFull ? 'full' : fold?.open ? 'expanded' : 'summary')
+      if (detailed && item?.breaks) {
+        for (const row of item.breaks) this.commandBreaks.add(lines.length + row)
+      }
       if (!rows.length) continue
       if (fold?.open) {
         const start = Math.max(0, lines.length - 1)

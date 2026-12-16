@@ -9,6 +9,7 @@ const shortcuts = {
   'app:toggleTranscript': 'ctrl+o', 'app:toggleTodos': 'ctrl+t', 'app:suspend': 'ctrl+z',
   'chat:clearScreen': 'ctrl+l', 'chat:cycleMode': 'shift+tab', 'chat:modelPicker': 'alt+p',
   'chat:fastMode': 'alt+o',
+  'chat:agents': 'left',
   'chat:increaseEffort': 'shift+up', 'chat:decreaseEffort': 'shift+down',
   'chat:externalEditor': 'ctrl+g', 'chat:stash': 'ctrl+s', 'chat:imagePaste': 'ctrl+v',
   'history:search': 'ctrl+r', 'task:background': 'ctrl+b',
@@ -23,6 +24,10 @@ declare module '@earendil-works/pi-tui/dist/keybindings.js' {
 
 const definitions = {
   ...TUI_KEYBINDINGS,
+  'tui.altScreen.pageUp': { defaultKeys: [] },
+  'tui.altScreen.pageDown': { defaultKeys: [] },
+  'tui.altScreen.halfPageUp': { defaultKeys: Key.pageUp },
+  'tui.altScreen.halfPageDown': { defaultKeys: Key.pageDown },
   ...Object.fromEntries(Object.entries(shortcuts).map(([id, defaultKeys]) => [id, { defaultKeys }])),
 }
 
@@ -38,10 +43,17 @@ export function pressed(data: string, action: Action) {
   return getKeybindings().matches(data, action)
 }
 
+// 传统终端的 LF 同时匹配 Enter 和 Ctrl+J，按编辑器约定优先换行。
+export function submits(data: string): boolean {
+  const bindings = getKeybindings()
+  return data !== '\n' && !bindings.matches(data, 'tui.input.newLine') && bindings.matches(data, 'tui.input.submit')
+}
+
 export function label(action: Action): string {
   const name = getKeybindings().getKeys(action)[0]
   return name?.replace(/^alt\+/u, '⌥').replace('shift+', 'Shift+').replace('ctrl+', 'Ctrl+')
-    .replace('tab', 'Tab').replace('up', '↑').replace('down', '↓').replace(/(?<=[+⌥])[a-z]$/u, last => last.toUpperCase()) ?? ''
+    .replace('tab', 'Tab').replace('up', '↑').replace('down', '↓').replace('left', '←').replace('right', '→')
+    .replace(/(?<=[+⌥])[a-z]$/u, last => last.toUpperCase()) ?? ''
 }
 
 export class Shortcuts {

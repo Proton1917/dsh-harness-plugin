@@ -14,12 +14,16 @@ const schema = z.object({
   editor: z.enum(editors).default('normal'),
   notifChannel: z.enum(channels).default('auto'),
   autoScroll: z.boolean().default(true),
+  defaultToAgentsView: z.boolean().default(false),
+  leftArrowOpensAgents: z.boolean().default(true),
+  groupAgentsByProject: z.boolean().default(false),
   externalEditorContext: z.boolean().default(false),
   copy: z.boolean().default(true),
   skipCopyPicker: z.boolean().default(false),
   motion: z.boolean().default(true),
   duration: z.boolean().default(true),
   verbose: z.boolean().default(false),
+  terminalProgress: z.boolean().default(true),
   timeFormat: z.enum(timeFormats).default('auto'),
   ignore: z.boolean().default(true),
   tips: z.boolean().default(true),
@@ -101,12 +105,15 @@ const options = [
   { key: 'tips', label: '快捷键提示', name: 'tips' },
   { key: 'motion', label: '减少动态效果', name: 'reduceMotion' },
   { key: 'verbose', label: '显示详细输出', name: 'verbose' },
+  { key: 'terminalProgress', label: '终端进度条', name: 'terminalProgress' },
   { key: 'duration', label: '显示对话用时', name: 'turnDuration' },
   { key: 'timeFormat', label: '时间格式', name: 'timeFormat', values: timeFormats },
   { key: 'ignore', label: '文件选择遵循 .gitignore', name: 'gitignore' },
   { key: 'skipCopyPicker', label: '/copy 直接复制完整回复', name: 'copyFullResponse' },
   { key: 'copy', label: '选中后自动复制', name: 'copyOnSelect' },
   { key: 'autoScroll', label: '自动滚动', name: 'autoScroll' },
+  { key: 'defaultToAgentsView', label: '启动时打开 Agents 视图', name: 'defaultToAgentsView' },
+  { key: 'leftArrowOpensAgents', label: '空输入框按 ← 打开 Agents', name: 'leftArrowOpensAgents' },
   { key: 'theme', label: '主题', name: 'theme', values: themes },
   { key: 'notifChannel', label: '本地通知', name: 'notifChannel', values: channels },
   { key: 'editor', label: '编辑模式', name: 'editor', values: editors },
@@ -191,54 +198,58 @@ function settingsItems(prefs: Preferences): (Choice & { value: Setting })[] {
 }
 
 export async function settingsDialog(dialogs: Dialogs, start: SettingsTab, selection: { index: number; query: string } | undefined,
-  prefs: Preferences, status: string[], usage: string[], stats: string[]) {
+  prefs: Preferences, data: Record<Exclude<SettingsTab, 'config'>, () => string[]>, signal: AbortSignal) {
   const tabs = ['status', 'config', 'usage', 'stats'] as const
-  const pages = { status, config: [], usage, stats }
   const next = { ...prefs }
   const items = settingsItems(next)
+  const noItems: Choice[] = []
   let tab = tabs.indexOf(start)
   const answer = await dialogs.open({
-    get title() {
-      return '设置  ' + ['状态', '配置', '用量', '统计'].map((text, i) => i === tab ? accent(text) : muted(text)).join('   ')
+    title: '设置',
+    tabBar: {
+      labels: ['状态', '配置', '用量', '统计'],
+      get index() { return tab },
+      select(index) { tab = index },
     },
     ...(selection && { initial: selection.index, initialText: selection.query }),
-    tabs: true, pageSize: items.length, searchFirst: 'select',
-    get items() { return tab === 1 ? items : [] },
+    pageSize: items.length, searchFirst: 'select',
+    get items() { return tab === 1 ? items : noItems },
     get search() { return tab === 1 ? '搜索设置' : undefined },
     action(key, i, searching) {
       const option = options[i]
       if (tab !== 1 || !option || option.key === 'theme' || option.key === 'timeFormat') return false
       const enter = matchesKey(key, 'enter') || key === ' '
+      const previous = matchesKey(key, 'left')
+      if (!enter && (searching || (!previous && !matchesKey(key, 'right')))) return false
       if ('values' in option) {
-        const previous = matchesKey(key, 'left')
-        if (!enter && (searching || (!previous && !matchesKey(key, 'right')))) return false
         const choices = option.values
         const position = choices.findIndex(v => v === next[option.key])
         Object.assign(next, { [option.key]: choices[(position + (previous ? -1 : 1) + choices.length) % choices.length] })
       } else {
-        if (!enter) return false
         next[option.key] = !next[option.key]
       }
       return true
     },
-    adjust: (_, delta) => { tab = (tab + delta + tabs.length) % tabs.length },
     description: () => {
-      if (tab === 1) return []
-      return ['', ...pages[tabs[tab]!]]
+      const page = tabs[tab]!
+      return page === 'config' ? [] : ['', ...data[page]()]
     },
-    footer: (i, searching) => {
+    footer: (i, _, focus) => {
       if (tab !== 1) return '←/→ 切换 · Esc 关闭'
-      if (searching) return '↓ 或 Enter 选择 · Tab 切换页面 · Esc 清除搜索或关闭'
+      if (focus === 'tabs') return '↓ 搜索设置 · ←/→ 切换 · Esc 关闭'
+      if (focus === 'search') return '↓ 选择设置 · ↑ 返回页签 · Esc 清除搜索或关闭'
       const key = items[i]?.value
-      const action = key === 'editor' || key === 'notifChannel' ? '←/→ 调整' : 'Enter 修改'
+      const choice = options[i]
+      const action = key === 'editor' || key === 'notifChannel' ? '←/→ 调整' :
+        choice && !('values' in choice) ? '空格切换' : 'Enter 修改'
       return '↑/↓ 选择 · ' + action + ' · / 搜索 · Tab 切换页面 · Esc 关闭'
     },
-  })
+  }, signal)
   if (answer && items[answer.index]!.value === 'timeFormat') {
     const choice = await dialogs.open({
       title: '时间格式', initial: timeFormats.indexOf(next.timeFormat),
       items: timeFormats.map(value => ({ label: timeFormatNames[value], current: value === next.timeFormat })),
-    })
+    }, signal)
     if (choice) next.timeFormat = timeFormats[choice.index]!
   }
   const changes = options.filter(o => prefs[o.key] !== next[o.key]).map(o => o.label + ' · ' + valueText(next, o))

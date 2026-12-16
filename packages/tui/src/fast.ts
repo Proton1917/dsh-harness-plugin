@@ -2,9 +2,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-llm-pi-ai'
+import { matchesKey } from '@earendil-works/pi-tui'
 import { z } from 'zod'
 import type { Dialogs } from './dialog.ts'
-import { accent, bold, muted, plain } from './style.ts'
+import { muted, plain } from './style.ts'
 
 export interface FastRoute {
   baseURL: string
@@ -76,18 +77,20 @@ export async function fastMode(ctx: Context, agent: Agent, dialogs: Dialogs, rou
   let next = enabled
   if (!arg) {
     const answer = await dialogs.open({
-      title: '↯ Fast mode', items: [], confirmEmpty: true,
+      title: '↯ Fast mode', clickKey: ' ',
+      items: [{
+        get label() { return 'Fast mode  ' + (next ? 'ON' : 'OFF') },
+        description: route.provider,
+      }],
       action(key) {
-        if (key !== ' ') return false
+        if (key !== ' ' && !matchesKey(key, 'up') && !matchesKey(key, 'down')
+          && !matchesKey(key, 'left') && !matchesKey(key, 'right')) return false
         next = !next
         return true
       },
-      description: () => [
-        '通过 CCOR 使用 OpenRouter 的快速线路，费用按供应商费率计算。',
-        '', '  Fast mode  ' + (next ? accent(bold('ON ')) : muted('OFF')) + '  ' + plain(route.provider),
-        '', muted(plain(route.model)),
-      ],
-      footer: () => '空格 切换 · Enter 确认 · Esc 取消',
+      description: () => ['通过 CCOR 使用 OpenRouter 的快速线路，费用按供应商费率计算。'],
+      extra: (_, width) => ['', muted(plain((width <= 42 ? route.provider + ' · ' : '') + route.model))],
+      footer: () => '↑/↓、空格或点击切换 · Enter 确认 · Esc 取消',
     }, signal)
     if (!answer) next = enabled
   } else if (arg === 'on' || arg === 'off') next = arg === 'on'

@@ -9,7 +9,7 @@ import { getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import { parseCommand } from '@deepseek-ai/dsh-commands'
-import type { JobId } from '@deepseek-ai/dsh-jobs'
+import type { JobId, JobSettledData } from '@deepseek-ai/dsh-jobs'
 import { createUserMessage, type LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import type {} from '@deepseek-ai/dsh-plan-mode'
@@ -17,7 +17,7 @@ import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-data'
 import type {} from '@deepseek-ai/dsh-session-projection'
-import type {} from '@deepseek-ai/dsh-session-title'
+import { foldSessionTitle } from '@deepseek-ai/dsh-session-title'
 import type { ShellExecution } from '@deepseek-ai/dsh-shell'
 import type {} from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-subagent'
@@ -27,26 +27,33 @@ import {
   getNativeClipboard, HStack, Input, matchesKey, TuiAltScreen, visibleWidth, VStack,
   type Component, type TuiMouseEvent,
 } from '@earendil-works/pi-tui'
-import { Composer } from './composer.ts'
+import { Composer, type ComposerActions } from './composer.ts'
+import { InputQueue, type ForegroundShell } from './input-queue.ts'
 import { messagePrompt, type DraftImage, type Prompt } from './prompt.ts'
-import { Dialogs, type Choice } from './dialog.ts'
+import type { Choice, Dialogs } from './dialog.ts'
 import { approve, ask, availableModels, chooseEffort, chooseModel, chooseTurn, help } from './pickers.ts'
-import { chooseSession, inputHistory, projectAt, projects, recentInputs, replay, resumable, sessionList, type HistoryItem, type ProjectStore, type Receipt } from './session-menu.ts'
-import { ChatTerminal, copyReply, openEditor, readImage } from './terminal-actions.ts'
+import { chooseSession, inputHistory, projectAt, projects, recentInputs, replay, resumable, sessionList, type ProjectStore, type Receipt } from './session-menu.ts'
+import { ChatTerminal, copyReply, editFile, openEditor, readImage } from './terminal-actions.ts'
+import { addDirectory, chooseInstructions, permissions } from './workspace-menu.ts'
 import { modeAlias, modeChoice, selectMode } from './mode-menu.ts'
 import { presetName, presetSetup } from './presets.ts'
-import { accent, bad, barColors, expandedBackground, fit, good, header, line, muted, pad, plain, prompt, selectTheme, white } from './style.ts'
+import { accent, bad, barColors, expandedBackground, fit, good, header, line, muted, pad, plain, prompt, selectTheme, white, wrap } from './style.ts'
 import { TranscriptSearch } from './transcript-search.ts'
 import { rewindCommand } from './summarize.ts'
-import { copyResponse, exportSession, sideQuestion, SideAnswer, usageRows } from './session-actions.ts'
-import { elapsedLabel, setMotion } from './activity.ts'
+import { copyResponse, exportSession, sideQuestion, SideAnswer, terminalHistoryStats, usageRows } from './session-actions.ts'
+import { compactionLine, elapsedLabel, setMotion } from './activity.ts'
 import { chooseTheme, configHelp, configure, display, scrollSpeed, settingsDialog, type DisplayStore, type SettingsTab } from './preferences.ts'
 import { DiffPanel } from './diff-panel.ts'
-import { background, jobSummary, live, shellDetail, tasks, waitForShell } from './tasks.ts'
+import { background, jobSummary, live, shellDetail, tasks, waitForShell, type TaskLink } from './tasks.ts'
+import { Children, SessionSummary, childName, childRunning, childStatus, conversation, type Child, type Conversation } from './agent-sessions.ts'
+import { AgentsView, type SessionRow } from './agents-view.ts'
+import { SubagentPanel, childDescription } from './subagent-panel.ts'
+import { pluginMenu } from './plugin-menu.ts'
+import { Workflows } from './workflows.ts'
 import { fastMode, fastProvider, registerFast, type FastRoute } from './fast.ts'
 import { initSkill } from './init.ts'
 import { label as keyLabel, pressed, Shortcuts } from './keybindings.ts'
-import { Transcript, TranscriptViewport, type TurnPoint } from './transcript.ts'
+import { TranscriptViewport, type Transcript, type TurnPoint } from './transcript.ts'
 
 export const name = 'tui'
 export const Config = schema.object({
@@ -81,8 +88,16 @@ const localCommands: Choice[] = [
   { label: '/init', description: initSkill.description },
   { label: '/mode', hint: '[模式]', description: '切换标准、聊天、PTC、极简或创造模式' },
   { label: '/tools', description: '查看当前模式向模型开放的工具' },
+  { label: '/plugin', description: '查看已安装的插件、官方目录和实际加载状态' },
+  { label: '/mcp', description: '查看当前模式的 MCP 工具和 Profile 客户端' },
+  { label: '/hooks', description: '查看当前 Profile 的事件桥接插件' },
   { label: '/context', hint: '[all]', description: '查看上下文用量、工具和技能' },
-  { label: '/agents', description: '查看当前会话的子代理' },
+  { label: '/background', description: '打开 Agents 视图，管理并行会话' },
+  { label: '/agents', description: '查看子代理进度、发送消息或调整模型' },
+  { label: '/list-agents', description: '查看本次会话的子代理和其他终端会话' },
+  { label: '/subtask', description: '让子代理带着当前上下文处理任务', hint: '<任务>' },
+  { label: '/fork', description: '复制当前对话，作为后台会话运行', hint: '[任务]' },
+  { label: '/stop', description: '停止当前会话的运行并返回 Agents 视图' },
   { label: '/rename', hint: '[会话标题]', description: '重命名本次会话' },
   { label: '/effort', hint: '[强度]', description: '调整模型推理强度' },
   { label: '/resume', hint: '[会话名称或 ID]', description: '搜索或恢复终端会话' },
@@ -93,7 +108,11 @@ const localCommands: Choice[] = [
   { label: '/copy', hint: '[倒数第几条]', description: '复制助手回复' },
   { label: '/diff', description: '查看本次会话、未提交和分支改动' },
   { label: '/tasks', description: '管理后台任务和查看输出' },
-  { label: '/permissions', description: '选择当前会话的权限模式' },
+  { label: '/workflows', description: '查看当前会话的工作流及子代理' },
+  { label: '/permissions', description: '管理当前会话的权限和工作区目录' },
+  { label: '/sandbox', description: '查看沙箱配置或切换权限模式' },
+  { label: '/add-dir', hint: '[目录]', description: '为本次会话添加写入目录' },
+  { label: '/memory', description: '编辑用户指令和项目指令' },
   { label: '/skills', description: '查看可用技能' },
   { label: '/status', description: '查看当前模型、模式和会话' },
   { label: '/exit', description: '退出终端界面' },
@@ -101,12 +120,22 @@ const localCommands: Choice[] = [
 const commandAliases = new Map([
   ['new', 'clear'], ['reset', 'clear'], ['name', 'rename'], ['continue', 'resume'],
   ['cost', 'usage'], ['stats', 'usage'], ['quit', 'exit'], ['allowed-tools', 'permissions'],
-  ['checkpoint', 'rewind'], ['undo', 'rewind'], ['bashes', 'tasks'], ['list-agents', 'agents'], ['peers', 'agents'],
+  ['checkpoint', 'rewind'], ['undo', 'rewind'], ['bashes', 'tasks'], ['peers', 'list-agents'], ['bg', 'background'],
 ])
 
 const descriptions: Record<string, string> = {
   plan: '进入计划模式 · /plan off 退出', permission: '查看或选择权限模式',
   compact: '压缩对话上下文', goal: '管理当前会话目标', feedback: '提交反馈',
+}
+
+interface RootSession extends Conversation {
+  handle: AgentHandle
+  children: Children
+  composer: Composer
+  diff: DiffPanel
+  queue: InputQueue
+  settled: Map<JobId, JobSettledData>
+  workflows: Workflows
 }
 
 class TerminalApp implements Component {
@@ -118,16 +147,42 @@ class TerminalApp implements Component {
     scrollControlStyle: (text, hovered) => (hovered ? expandedBackground : prompt)(white(plain(text))),
     ...(getNativeClipboard()?.setText ? { copySelection: (text: string) => this.copySelection(text) } : {}),
   })
-  private readonly dialogs = new Dialogs(() => this.redraw())
   private readonly version = getDshRuntimeVersion()
-  private readonly composer = new Composer(this.ui, {
+  private readonly roots = new Map<SessionId, RootSession>()
+  private readonly saved = new Map<SessionId, SessionRow>()
+  private board: AgentsView | undefined
+  private enteringBoard: string[] | undefined
+  private readonly lifetime = new AbortController()
+  private current!: RootSession
+  private child: Child | undefined
+  private readonly panels = new WeakMap<Child, SubagentPanel>()
+  private refreshTasks: (() => void) | undefined
+
+  private get handle(): AgentHandle | undefined {
+    return this.current?.handle
+  }
+
+  private get dialogs(): Dialogs {
+    return (this.child ?? this.current).dialogs
+  }
+
+  private get transcript(): Transcript {
+    return (this.child ?? this.current).transcript
+  }
+
+  private get composer(): Composer {
+    return this.current.composer
+  }
+
+  private readonly editorActions: ComposerActions = {
     cwd: () => this.cwd,
     ignore: () => this.display.global.get().ignore,
     commands: query => this.commands(query),
     arguments: command => this.arguments(command),
     submit: (input, shell) => this.perform(() => this.submit(input, shell)),
     recallQueued: () => this.recallQueued(),
-    runningTasks: () => this.operation ? 0 : this.ctx.jobs.list(this.agent.session.id).filter(live).length,
+    runningTasks: () => this.operation ? 0 : this.ctx.jobs.list(this.agent.session.id).filter(live).length
+      + this.relatedTasks().filter(t => t.running).length,
     tasks: () => this.perform(() => this.submit({ label: '/tasks' }, false)),
     interrupt: () => this.interrupt(),
     exit: () => this.requestExit(),
@@ -138,7 +193,7 @@ class TerminalApp implements Component {
     cycle: () => this.perform(() => this.cycleMode()),
     effort: delta => this.adjustEffort(delta),
     models: () => this.perform(() => this.models()),
-  })
+  }
   private readonly viewport = new TranscriptViewport({
     render: width => this.conversation(width),
     invalidate: () => { this.lines = [] },
@@ -148,16 +203,27 @@ class TerminalApp implements Component {
       if (this.transcript.pointer(event.type, event.x, event.y - this.headerRows)) return { handled: true, render: true }
     },
   }, { primary: true, follow: 'end' })
-  private readonly diff = new DiffPanel(() => this.terminal.rows, () => this.transcript, () => this.composer.patches,
-    () => this.redraw(), error => this.failure(error))
+  private get diff(): DiffPanel {
+    return this.current.diff
+  }
 
-  private handle: AgentHandle | undefined
+  private showConversation(): void {
+    const history = new HStack([
+      { component: this.viewport, basis: 0, grow: 55, minSize: 1 },
+      { component: this.diff.component, basis: 0, grow: 45, minSize: 1,
+        visible: v => !this.child && this.diff.open && v.width >= 110 },
+    ])
+    this.ui.setLayoutRoot(new VStack([
+      { component: history, basis: 0, grow: 1, minSize: 1 },
+      { component: this, basis: 'auto', shrink: 1, minSize: 1 },
+    ], { gap: 1 }))
+  }
+
   private projects!: ProjectStore
   private display!: DisplayStore
   private scheme: 'light' | 'dark' = 'dark'
-  private focused = false
+  private focusMode = false
   private shortcuts!: Shortcuts
-  private transcript!: Transcript
   private modelInfo: LlmResolvedModelInfo | undefined
   private pressure: { revision: number; tokens: number; capacity: number | undefined } | undefined
   private verbose = false
@@ -171,8 +237,6 @@ class TerminalApp implements Component {
   private modes: Choice[] = []
   private showTasks = false
   private prefixTime = 0
-  private foreground: { command: string; detach: () => void; started: number; tail: string } | undefined
-  private foregroundWrite: Promise<void> | undefined
   private readonly backgroundWrites = new Set<Promise<void>>()
   private editorOffset = 0
   private timer: NodeJS.Timeout | undefined
@@ -200,12 +264,31 @@ class TerminalApp implements Component {
     return this.ctx.agentPresets.serviceFor(this.agent, 'planMode')
   }
 
+  private owner(id: SessionId) {
+    const root = this.roots.get(id)
+    if (root) return { root, child: undefined }
+    for (const parent of this.roots.values()) {
+      const child = parent.children.members.get(id)
+      if (child) return { root: parent, child }
+    }
+  }
+
+  private request<T>(view: Conversation, request: object, kind: '等待审批' | '等待回答', text: string, open: () => Promise<T>): Promise<T> {
+    if (this.active) this.terminal.notify(this.display.global.get().notifChannel, kind)
+    view.requests.set(request, kind + ' · ' + plain(text))
+    this.refreshTasks?.()
+    return open().finally(() => {
+      view.requests.delete(request)
+      this.refreshTasks?.()
+      this.redraw()
+    })
+  }
+
   async start(resume?: string, latest = false, fork = false): Promise<void> {
     if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('请在交互式终端中启动 dsh')
     const ctx = this.ctx
     this.projects = await ctx.storageDomain.open(projects)
     this.display = await ctx.storageDomain.open(display)
-    this.applyPreferences()
     this.modes = (await this.ctx.agentPresets.list()).map(modeChoice)
     let id: SessionId | undefined
     if (latest) {
@@ -215,6 +298,7 @@ class TerminalApp implements Component {
     } else if (resume?.startsWith('tui-')) id = SessionId(resume)
     await this.attach(id)
     if (this.disposed) return
+    this.applyPreferences()
     this.shortcuts = new Shortcuts(join(ctx.get('dshHomePath')!('tui'), 'keybindings.json'))
     try {
       await this.shortcuts.load()
@@ -226,62 +310,99 @@ class TerminalApp implements Component {
     ctx.effect(() => ctx.commands.register(sideQuestion(ctx, delta => this.sideAnswer?.append(delta))))
     ctx.effect(() => ctx.jobs.attachController('tui'))
     ctx.on('session/event', (session, event) => {
-      if (session !== this.handle?.agent.session) return
-      this.transcript.push(event)
+      if (event.type === 'session/title') this.saved.delete(session.id)
+      const owner = this.owner(session.id)
+      if (!owner) return
+      const { root, child } = owner
+      if (event.type === 'subagent/catalog') root.children.catalog(child, event)
+      if (child) root.children.push(child, event)
+      else {
+        root.transcript.push(event)
+        root.summary.record(event)
+        root.workflows.record(event)
+      }
+      if (event.type === 'turn/start' || event.type === 'turn/end' || event.type === 'subagent/catalog'
+        || event.type === 'model/selection' || event.type === 'session/title' || event.type === 'tool/call'
+        || event.type === 'assistant/message') this.refreshTasks?.()
+      if (event.type === 'compaction/start' || event.type === 'compaction/end' || event.type === 'subagent/catalog') this.animate()
       if (event.type === 'turn/end' && this.active && !['aborted', 'interrupted'].includes(event.data.reason.kind)) {
         this.terminal.notify(this.display.global.get().notifChannel, '本轮已结束')
       }
-      if (event.type === 'turn/start' || this.timer) this.holdReadingPosition()
-      if (event.type === 'turn/end' || event.type === 'job/settled') this.refreshFiles()
+      if (root === this.current && child === this.child && (event.type === 'turn/start' || this.timer)) this.holdReadingPosition()
+      if (event.type === 'turn/end' || event.type === 'job/settled') {
+        if (!child && event.type === 'job/settled' && event.data.owner === session.id) root.settled.set(event.data.jobId, event.data)
+        if (root === this.current) this.refreshFiles()
+        else root.composer.refreshPaths()
+      }
+      this.redraw()
+      if (child) return
       if (event.type === 'workspace-root/change') {
-        const shown = this.diff.open
-        this.diff.begin(this.cwd, event.time)
-        if (shown) this.perform(() => this.diff.refresh(this.cwd))
-        this.composer.changeDirectory()
-        this.perform(() => this.refreshSkills())
+        root.composer.changeDirectory()
+        const shown = root.diff.open
+        const cwd = this.ctx.workingDirectory.get(session)
+        root.diff.begin(cwd, event.time)
+        if (shown) this.perform(() => root.diff.refresh(cwd))
+        if (root === this.current) {
+          this.perform(() => this.refreshSkills())
+        }
       }
       if (event.type === 'session/title' || event.type === 'turn/start' || event.type === 'workspace-root/change') {
-        const cwd = this.cwd
+        const cwd = this.ctx.workingDirectory.get(session)
         this.perform(async () => {
           await this.projects.table('sessions').put(session.id, await projectAt(cwd))
         })
       }
-      this.redraw()
     })
     ctx.on('agent/assistant-stream', ({ agent, frame }) => {
-      if (agent !== this.handle?.agent) return
-      this.holdReadingPosition()
-      this.transcript.stream(frame)
+      const owner = this.owner(agent.session.id)
+      if (!owner) return
+      const view = owner.child ?? owner.root
+      if (view === (this.child ?? this.current)) this.holdReadingPosition()
+      view.transcript.stream(frame)
       this.redraw()
     })
     ctx.on('agent/status', ({ agent, status }) => {
-      if (agent === this.handle?.agent) this.animate(status === 'running')
+      const owner = this.owner(agent.session.id)
+      if (!owner) return
+      if (!owner.child && status === 'idle' && !this.disposed) owner.root.queue.dispatch()
+      this.animate()
+    })
+    ctx.on('subagent/start', info => {
+      const child = this.owner(info.id)?.child
+      if (!child) return
+      child.summary.state = '运行中'
+      this.refreshTasks?.()
+      this.animate()
+    })
+    ctx.on('subagent/end', info => {
+      const owner = this.owner(info.id)
+      if (!owner?.child) return
+      owner.root.children.settled(owner.child, info)
+      this.refreshTasks?.()
+      this.animate()
     })
     ctx.on('approval/request', (req, next) => {
-      if (req.agent !== this.handle?.agent) return next()
-      if (this.active) this.terminal.notify(this.display.global.get().notifChannel, '等待审批')
-      return approve(this.dialogs, req, this.transcript)
+      const owner = this.owner(req.agent.session.id)
+      if (!owner) return next()
+      const view = owner.child ?? owner.root
+      return this.request(view, req, '等待审批', req.toolName, () => approve(view.dialogs, req, view.transcript))
     })
     ctx.on('user-questions/request', (req, next) => {
-      if (req.agent !== this.handle?.agent) return next()
-      if (this.active) this.terminal.notify(this.display.global.get().notifChannel, '等待回答')
-      return ask(this.dialogs, req, input => this.perform(() => this.edit(input.getValue(), false, input)),
-        text => this.composer.recover({ label: text }, '已保留自填内容，按 ↑ 取回'))
+      if (!req.agent) return next()
+      const owner = this.owner(req.agent.session.id)
+      if (!owner) return next()
+      const view = owner.child ?? owner.root
+      return this.request(view, req, '等待回答', req.questions[0]!.question, () =>
+        ask(view.dialogs, req, input => this.perform(() => this.edit(input.getValue(), false, input)),
+          text => owner.root.composer.recover({ label: text }, '已保留自填内容，按 ↑ 取回')))
     })
-    // 分屏时终端可能先缩小再恢复原尺寸，Node 合并信号后不会触发 stdout.resize。
-    // pi-tui 在拖动时照常排版，分屏动画结束后丢弃旧帧，补画一次整个可见区。
+    // 分屏缩放会裁掉输入区，尺寸恢复时 Node 也可能合并 resize。收到信号后立即重排整屏。
     if (process.platform !== 'win32') ctx.effect(() => {
-      let repaint: NodeJS.Timeout | undefined
       const onResize = () => {
-        clearTimeout(repaint)
-        if (!this.active) return
-        repaint = setTimeout(() => {
-          if (this.active) this.ui.requestRender(true)
-        }, 160)
+        if (this.active) this.ui.requestRender(true)
       }
       process.on('SIGWINCH', onResize)
       return () => {
-        clearTimeout(repaint)
         process.off('SIGWINCH', onResize)
       }
     })
@@ -305,14 +426,6 @@ class TerminalApp implements Component {
         if (console.warn === warning) console.warn = warn
       }
     })
-    const history = new HStack([
-      { component: this.viewport, basis: 0, grow: 55, minSize: 1 },
-      { component: this.diff.component, basis: 0, grow: 45, minSize: 1, visible: v => this.diff.open && v.width >= 110 },
-    ])
-    this.ui.setLayoutRoot(new VStack([
-      { component: history, basis: 0, grow: 1, minSize: 1 },
-      { component: this, basis: 'auto', shrink: 1, minSize: 1 },
-    ], { gap: 1 }))
     this.ui.setFocus(this)
     this.ui.setSuspendSignalHandler(() => this.suspend())
     ctx.effect(() => this.ui.onTerminalColorSchemeChange(scheme => this.updateScheme(scheme)))
@@ -325,19 +438,21 @@ class TerminalApp implements Component {
         this.updateScheme(brightness > 150 ? 'light' : 'dark')
       }
     })
-    this.animate(this.agent.status === 'running')
+    this.animate()
     if (resume !== undefined && !id) {
       const selected = await chooseSession(ctx, this.agent, this.dialogs, this.projects, this.display.global.get(), resume)
       if (!selected) return
       await this.attach(selected)
     }
     if (fork) await this.branch()
+    if (resume === undefined && !latest && this.display.global.get().defaultToAgentsView) await this.openBoard(true)
     this.redraw()
   }
 
-  private async attach(id?: SessionId, point?: Pick<TurnPoint, 'at'>, mode?: string): Promise<void> {
-    if (this.handle && this.agent.status === 'running') throw new Error('请等本轮结束，或按 Esc 中断')
-    const cwd = this.handle ? this.cwd : process.cwd()
+  private async openSession(id?: SessionId, point?: Pick<TurnPoint, 'at'>, mode?: string,
+    cwd = this.handle ? this.cwd : process.cwd()): Promise<RootSession> {
+    const existing = id && this.roots.get(id)
+    if (existing) return existing
     const agentOptions = (point || mode ? this.handle?.agent.model.current() : undefined) ?? this.ctx.agentDefaultModel.currentSelection()
     const setup = presetSetup(this.ctx)
     if (id) {
@@ -359,31 +474,103 @@ class TerminalApp implements Component {
       if (preset.broken) throw new Error(preset.broken)
       next = await this.ctx.agents.create({ sessionId, meta: { cwd, agentPreset: preset.id }, agentOptions, setup })
     }
-    const transcript = new Transcript(next.agent, this.ctx.tools, () => this.redraw())
-    let history: HistoryItem[] = []
+    const root: RootSession = {
+      ...conversation(this.ctx, next.agent, this.display, () => this.redraw()),
+      handle: next, composer: new Composer(this.ui, this.editorActions), settled: new Map(), workflows: new Workflows(),
+      diff: new DiffPanel(() => this.terminal.rows, () => root.transcript, () => root.composer.patches,
+        () => this.redraw(), error => root.transcript.note(plain(String(error)), true)),
+      queue: new InputQueue(next.agent, shell => this.shell(root, shell).catch((error: unknown) => {
+        root.transcript.note(error instanceof Error ? error.message : String(error), true)
+      }), () => this.animate()),
+      children: new Children(this.ctx, next.agent, this.display, () => this.redraw()),
+    }
     try {
       if (id) await this.ctx.workingDirectory.ensure(next.agent)
+      root.diff.begin(this.ctx.workingDirectory.get(next.agent.session), next.agent.session.header.createdAt)
       if (id || point) {
         const events = await next.agent.session.readEvents()
-        replay(transcript, this.projects, sessionId, events)
-        history = inputHistory(events, this.projects.table('commands').get(sessionId))
+        root.settled = replay(root.transcript, this.projects, sessionId, events)
+        const forked = this.projects.table('agents').get(sessionId)?.forkOf
+        for (const event of events) {
+          if (!forked || next.agent.session.isOwnSeq(event.seq)) root.summary.record(event)
+          if (next.agent.session.isOwnSeq(event.seq)) root.workflows.record(event, true)
+        }
+        const shell = this.projects.table('receipts').get(sessionId)?.findLast(item => item.label.startsWith('!'))
+        if (shell) root.summary.local(shell)
+        root.composer.resetHistory(inputHistory(events, this.projects.table('commands').get(sessionId)))
+        if (id && events.some(event => event.type === 'subagent/catalog')) {
+          await root.children.restore(this.lifetime.signal)
+        }
       }
-      if (this.disposed) return await next.dispose()
-      await this.handle?.dispose()
+      this.lifetime.signal.throwIfAborted()
     } catch (error) {
+      root.diff.dispose()
+      root.composer.dispose()
       await next.dispose()
       throw error
     }
-    this.handle = next
+    this.roots.set(sessionId, root)
+    this.saved.delete(sessionId)
+    return root
+  }
+
+  private async closeSession(root: RootSession, replace = false): Promise<void> {
+    this.roots.delete(root.handle.agent.session.id)
+    // 整组停止时先关闭子代理入口。DSH 会记录结束通知，保持主代理休眠。
+    const draining = this.ctx.subagents.drainDescendants([root.handle.agent])
+    try {
+      root.dialogs.closeAll()
+      root.children.dispose()
+      root.composer.dispose()
+      root.diff.dispose()
+      const closing = [draining, root.queue.close()]
+      if (replace) closing.push(this.replaceCurrent(root))
+      await Promise.all(closing)
+    } finally {
+      await root.handle.dispose()
+    }
+    this.animate()
+  }
+
+  private async attach(id?: SessionId, point?: Pick<TurnPoint, 'at'>, mode?: string): Promise<void> {
+    if (this.current && (this.agent.status === 'running' || this.current.queue.foreground)) throw new Error('请等本轮结束，或按 Esc 中断')
+    const next = await this.openSession(id, point, mode)
+    await this.switchSession(next)
+  }
+
+  private async switchSession(next: RootSession, child?: Child): Promise<void> {
+    const previous = this.current
+    this.focusSession(next, child)
+    if (previous && previous !== next && !this.projects.table('agents').get(previous.handle.agent.session.id)) {
+      await this.closeSession(previous)
+    }
+  }
+
+  private focusSession(next: RootSession, child?: Child): void {
+    if (this.current) {
+      const previous = this.child ?? this.current
+      previous.offset = this.viewport.isFollowingEnd ? undefined : this.viewport.scrollTop
+    }
+    this.current = next
+    this.board = undefined
+    this.child = child
+    if (child && !this.panels.has(child)) {
+      this.panels.set(child, new SubagentPanel(this.ctx, this.ui, next.children, child, this.lifetime.signal))
+    }
     this.pressure = undefined
-    this.transcript = transcript
-    this.transcript.configure(this.display.global.get(), this.focused)
-    this.diff.begin(this.cwd, next.agent.session.header.createdAt)
+    this.transcript.configure(this.display.global.get(), this.focusMode)
+    this.showConversation()
     this.showTasks = false
     this.prefixTime = 0
-    this.composer.resetHistory(history)
-    this.viewport.scrollToEnd()
+    this.composer.setVim(this.display.global.get().editor === 'vim')
+    const { offset } = child ?? next
+    if (offset === undefined) this.viewport.scrollToEnd()
+    else {
+      this.viewport.scrollTo(offset, { disableFollow: true })
+      this.viewport.reflowTop = offset
+    }
     this.ui.resetTextSelection()
+    this.animate()
     this.updateModel()
     this.perform(() => this.refreshSkills())
   }
@@ -394,6 +581,249 @@ class TerminalApp implements Component {
     await this.attach(undefined, { at: SessionSeq(source.seq - 1) })
     const name = this.ctx.sessionTitle.rename(this.agent.session, title || (original?.title ?? '当前对话') + ' · 分支')
     this.transcript.note('已创建会话分支「' + name.title + '」· /resume 返回原会话')
+  }
+
+  private relatedTasks(peers = false): TaskLink[] {
+    const root = this.current
+    const links = [...root.children.members.values()].map((child): TaskLink => ({
+      id: child.entry.id,
+      label: '@' + childName(child) + (child.entry.kind === 'child' && child.entry.label ? '  ' + plain(child.entry.label) : ''),
+      description: childDescription(child),
+      running: childRunning(child),
+      preview: width => child.transcript.render(width, false),
+      open: () => this.focusSession(root, child),
+      ...(childRunning(child) && { stop: () => root.children.interrupt(child) }),
+    }))
+    for (const other of this.roots.values()) {
+      if (other === root) continue
+      const { agent } = other.handle
+      const id = agent.session.id
+      const fork = this.projects.table('agents').get(id)?.forkOf === root.handle.agent.session.id
+      if (!fork && !peers) continue
+      links.push({
+        id, label: (fork ? '⑂ ' : '会话 · ') + this.sessionName(other),
+        description: other.requests.values().next().value ?? other.summary.state + ' · ' + other.summary.detail,
+        running: agent.status === 'running' || other.summary.state === '等待输入',
+        preview: width => other.transcript.render(width, false),
+        open: () => this.focusSession(other),
+        ...(agent.status === 'running' && { stop: () => agent.cancel({ kind: 'user' }, { keepInbox: true }) }),
+      })
+    }
+    return links
+  }
+
+  private sessionName(root: RootSession): string {
+    return plain(this.ctx.sessionTitle.get(root.handle.agent.session)?.title || root.summary.first || '新会话')
+  }
+
+  private newSessionPolicy(session: Agent['session']): void {
+    const policy = this.ctx.permissionPresets
+    const inherited = policy.current(this.agent.session)
+    if (inherited === 'read-only' || (inherited !== 'danger-full-access' && policy.current(session) === 'danger-full-access')) {
+      policy.set(session, inherited)
+    }
+  }
+
+  private async remember(root: RootSession, forkOf?: SessionId): Promise<void> {
+    const table = this.projects.table('agents')
+    const id = root.handle.agent.session.id
+    if (!table.get(id)) await table.put(id, { pinned: false, ...(forkOf && { forkOf }) })
+  }
+
+  private async loadBoard(): Promise<void> {
+    const table = this.projects.table('agents')
+    const archived = this.projects.table('archived')
+    const pending = [...table.keys()].filter(id => !this.roots.has(id) && !this.saved.has(id) && !archived.get(id))
+    if (!pending.length) return
+    const available = new Set((await this.ctx.sessionQuery.listSessions())
+      .filter(row => resumable(row.header) && row.formatStatus !== 'migration-required').map(row => row.header.id))
+    for (const id of pending) {
+      if (!available.has(id)) continue
+      const { session: header, events, inheritedEventCount } = await this.ctx.sessionQuery.readSession(id)
+      const summary = new SessionSummary()
+      for (let i = table.get(id)?.forkOf ? inheritedEventCount : 0; i < events.length; i++) summary.record(events[i]!)
+      const title = foldSessionTitle(events)?.title
+      const shell = this.projects.table('receipts').get(id)?.findLast(item => item.label.startsWith('!'))
+      if (shell) summary.local(shell)
+      if (!title && !summary.first && !shell && !table.get(id)?.pinned && !events.some(e => e.type === 'subagent/catalog')) continue
+      const move = events.findLast(e => e.type === 'workspace-root/change')
+      this.saved.set(id, {
+        id, label: plain(title || summary.first || shell?.label || '新会话'), cwd: move?.data.cwd ?? header.cwd!,
+        status: summary.state, detail: summary.detail, started: summary.started, updated: summary.updated || header.createdAt,
+      })
+    }
+  }
+
+  private pendingView(root: RootSession): Conversation | undefined {
+    if (root.requests.size) return root
+    return [...root.children.members.values()].find(c => c.requests.size)
+  }
+
+  private boardRows(): SessionRow[] {
+    const rows = [...this.saved.values()].filter(row => !this.projects.table('archived').get(row.id))
+    for (const root of this.roots.values()) {
+      const { agent } = root.handle
+      const { session } = agent
+      if (!this.projects.table('agents').get(session.id)) continue
+      const pending = this.pendingView(root)
+      const children = [...root.children.members.values()].filter(childRunning)
+      const job = this.ctx.jobs.list(session.id).find(live)
+      const busy = agent.status === 'running' || children.length || job || root.queue.foreground
+      const { summary } = root
+      const message = pending?.requests.values().next().value
+      const activity = root.queue.foreground?.command ?? (children.length ? children.length + ' 个子代理运行中' : job ? plain(job.label) : '')
+      rows.push({
+        id: session.id, label: this.sessionName(root), cwd: this.ctx.workingDirectory.get(session),
+        status: pending ? '等待输入' : busy ? '运行中' : summary.state,
+        detail: message || activity || summary.detail, started: summary.started, updated: summary.updated || session.header.createdAt,
+        pending: pending?.dialogs,
+      })
+    }
+    return rows.sort((a, b) => b.updated - a.updated)
+  }
+
+  private async replaceCurrent(root: RootSession): Promise<void> {
+    if (root !== this.current) return
+    const next = await this.openSession(undefined, undefined, this.currentMode)
+    this.newSessionPolicy(next.handle.agent.session)
+    this.current = next
+  }
+
+  private async stopSession(id: SessionId): Promise<void> {
+    const root = this.roots.get(id)
+    if (!root) return
+    const agent = root.handle.agent
+    const children = this.ctx.subagents.capacityOf(agent).running
+    root.queue.stop()
+    if (agent.status === 'running') agent.cancel({ kind: 'user' }, { keepInbox: true })
+    for (const job of this.ctx.jobs.list(id)) {
+      if (job.status === 'running') this.ctx.jobs.kill(job.id, id, '用户停止')
+    }
+    if (children) {
+      const row: SessionRow = {
+        id, label: this.sessionName(root), cwd: this.ctx.workingDirectory.get(agent.session),
+        status: '已中断', detail: '', started: root.summary.started, updated: Date.now(),
+      }
+      // drainDescendants 在此实例的剩余生命周期内拒绝新委派。再次打开时用原会话 ID 恢复。
+      await this.closeSession(root, true)
+      this.saved.set(id, row)
+    }
+  }
+
+  private async sendTo(root: RootSession, input: Prompt): Promise<void> {
+    if (input.parts) {
+      const { provider, model } = root.handle.agent.model.current()!
+      const info = await this.ctx.llm.resolveModelInfo(provider, model, this.lifetime.signal)
+      if (!info.inputModalities?.includes('image')) throw new Error('请先选择支持图片的模型')
+    }
+    const content = input.parts ? await this.ctx.attachments.admitPromptContent(input.parts) : [{ type: 'text' as const, text: input.label }]
+    root.composer.addHistory(messagePrompt(content))
+    root.queue.submit(createUserMessage({ content, source: { kind: 'user' } }))
+  }
+
+  private async backgroundSession(input: Prompt | undefined, fork: boolean, cwd = this.cwd): Promise<RootSession> {
+    const parent = this.agent
+    const at = fork ? (await parent.session.readEvents()).findLast(e => e.type === 'turn/end')?.seq : undefined
+    if (fork && at === undefined) throw new Error('请先完成一轮对话')
+    const next = await this.openSession(undefined, at === undefined ? undefined : { at }, this.currentMode, cwd)
+    try {
+      const { session } = next.handle.agent
+      if (fork) {
+        this.ctx.sessionTitle.rename(session, this.sessionName(this.current) + ' ⑂')
+        next.summary.state = '等待输入'
+        next.summary.started = 0
+        next.summary.updated = session.header.createdAt
+        next.summary.detail = ''
+      }
+      this.newSessionPolicy(session)
+      await this.remember(next, fork ? parent.session.id : undefined)
+      if (input) await this.sendTo(next, input)
+      return next
+    } catch (error) {
+      await this.closeSession(next)
+      throw error
+    }
+  }
+
+  private async openBoard(initial = false): Promise<void> {
+    const current = this.current
+    const id = this.agent.session.id
+    const keys: string[] = []
+    this.enteringBoard = keys
+    try {
+      if (!initial) await this.remember(current)
+      await this.loadBoard()
+    } finally {
+      this.enteringBoard = undefined
+    }
+    if (this.disposed || current !== this.current) return
+    this.board = new AgentsView(this.ui, this.projects, this.display, {
+      rows: () => this.boardRows(),
+      forward: key => {
+        if (!this.disposed && (this.board || !this.dialogs.active)) this.handleInput(key)
+      },
+      commands: query => this.commands(query),
+      open: async target => {
+        const root = target ? await this.openSession(target) : this.current
+        const child = [...root.children.members.values()].find(c => c.requests.size)
+        await this.switchSession(root, root.requests.size ? undefined : child)
+      },
+      newSession: async (input, cwd) => (await this.backgroundSession(input, false, cwd)).handle.agent.session.id,
+      reply: async (target, input) => this.sendTo(await this.openSession(target), input),
+      rename: async (target, name) => {
+        const { session } = (await this.openSession(target)).handle.agent
+        this.ctx.sessionTitle.rename(session, name)
+        await this.ctx.sessions.flush(session)
+      },
+      command: async text => {
+        this.focusSession(this.current)
+        await this.submit({ label: text }, false)
+      },
+      remove: async target => {
+        const root = this.roots.get(target)
+        await this.projects.table('agents').delete(target)
+        this.saved.delete(target)
+        if (root) await this.closeSession(root, true)
+      },
+      stop: target => this.stopSession(target),
+      exit: this.requestExit,
+    }, id, { version: this.version, model: this.agent.model.current()!.model, cwd: this.cwd })
+    this.ui.resetTextSelection()
+    this.ui.setLayoutRoot(this)
+    for (const key of keys) this.handleInput(key)
+    this.ui.requestRender(true)
+  }
+
+  private async agents(peers: boolean, signal: AbortSignal): Promise<void> {
+    let choices = this.relatedTasks(peers)
+    const active = this.child?.entry.id
+    const list = this.dialogs.open({
+      title: (peers ? '代理和会话' : '子代理') + ' · ' + this.sessionName(this.current),
+      initial: Math.max(0, choices.findIndex(c => c.id === active)),
+      get items() { return choices },
+      get search() { return choices.length ? '搜索名称、任务或状态' : undefined },
+      searchOnType: true, stacked: true,
+      description: () => choices.length ? [] : ['当前会话暂无子代理。', this.ctx.tools.get('subagent_fork', this.agent)
+        ? '用 /subtask <任务> 委派，或用 /background 管理并行会话。' : '切换到标准模式后可用 /subtask 委派任务。'],
+      action(key, i, searching) {
+        if (searching) return false
+        if (key === 'x' && choices[i]?.stop) {
+          choices[i].stop()
+          return true
+        }
+        return key === 'f' || key === ' ' ? 'submit' : false
+      },
+      footer: (i, searching) => searching ? '↑/↓ 选择 · Enter 打开 · Esc 取消搜索' :
+        (choices.length ? '↑/↓ 选择 · Enter 查看和回复 · ' + (choices[i]?.stop ? 'x 中断 · ' : '') + '/ 搜索 · ' : '') + 'Esc 返回',
+    }, signal)
+    const picker = this.dialogs.active!
+    this.refreshTasks = () => {
+      const id = choices[picker.index]?.id
+      choices = this.relatedTasks(peers)
+      picker.refreshChoices(true, choices.findIndex(c => c.id === id))
+    }
+    const answer = await list.finally(() => { this.refreshTasks = undefined })
+    if (answer) choices[answer.index]?.open()
   }
 
   private async refreshSkills(): Promise<void> {
@@ -434,9 +864,16 @@ class TerminalApp implements Component {
     this.redraw()
   }
 
-  private animate(busy: boolean): void {
-    if (this.timer) clearInterval(this.timer)
-    this.timer = busy ? setInterval(() => this.redraw(), 100) : undefined
+  private animate(): void {
+    if (this.disposed) return
+    const busy = [...this.roots.values()].some(root => root.handle.agent.status === 'running' || root.queue.foreground || root.summary.compacting !== undefined
+      || [...root.children.members.values()].some(childRunning))
+    if (this.active) this.terminal.setProgress(this.display.global.get().terminalProgress && busy)
+    if (busy && !this.timer) this.timer = setInterval(() => this.redraw(), 100)
+    if (!busy && this.timer) {
+      clearInterval(this.timer)
+      this.timer = undefined
+    }
     this.redraw()
   }
 
@@ -466,7 +903,7 @@ class TerminalApp implements Component {
       preset === 'workspace-write' ? good('⏵ 工作区写入') : preset === 'read-only' ? accent('⏸ 只读') :
       preset === 'danger-full-access' ? bad('⚠ 完全访问') : plain(preset)
     const mode = accent(presetName(this.currentMode)) + muted(' /mode') + ' · ' + permission
-    return { model, mode, effort, busy: !!this.timer || !!this.operation }
+    return { model, mode, effort, busy: this.agent.status === 'running' || !!this.current.queue.foreground || !!this.operation }
   }
 
   private commands(query = ''): Choice[] {
@@ -514,8 +951,7 @@ class TerminalApp implements Component {
 
   private async pasteImage(): Promise<DraftImage> {
     if (!this.modelInfo?.inputModalities?.includes('image')) throw new Error('请先选择支持图片的模型')
-    const image = await readImage()
-    return { type: 'image', mediaType: 'image/png', data: Buffer.from(image).toString('base64') }
+    return readImage()
   }
 
   private async copySelection(text: string): Promise<true | string> {
@@ -559,6 +995,7 @@ class TerminalApp implements Component {
     if (this.disposed) return
     this.active = true
     this.ui.start()
+    this.animate()
     this.ui.requestRender(true)
   }
 
@@ -636,8 +1073,9 @@ class TerminalApp implements Component {
     selectTheme(prefs.theme, this.scheme, prefs.syntax)
     setMotion(prefs.motion)
     if (this.active) {
+      this.animate()
       this.composer.refreshPaths()
-      this.transcript.configure(prefs, this.focused)
+      this.transcript.configure(prefs, this.focusMode)
       this.ui.requestRender(true)
     }
   }
@@ -656,48 +1094,76 @@ class TerminalApp implements Component {
 
   private async settings(tab: SettingsTab, signal: AbortSignal): Promise<void> {
     let selection: { index: number; query: string } | undefined
-    const { usage, counts } = await usageRows(this.agent)
-    while (!signal.aborted) {
-      const state = this.status()
-      const prefs = this.display.global.get()
-      const info = [state.model, state.mode, this.agent.session.id, plain(this.cwd)]
-      const { answer, changes, next } = await settingsDialog(this.dialogs, tab, selection, prefs, info, usage, counts)
-      if (signal.aborted) return
-      if (changes.length) {
-        await this.display.global.set(next)
-        this.applyPreferences(prefs.autoScroll)
-        await this.command('/config', changes.join('\n'))
+    const close = new AbortController()
+    const active = AbortSignal.any([signal, close.signal])
+    let currentUsage: Promise<Awaited<ReturnType<typeof usageRows>>> | undefined
+    const usage = () => currentUsage ??= usageRows(this.agent)
+    const loadRows = (label: string, read: () => Promise<string[]>) => {
+      let rows = [muted('正在读取' + label + '…')]
+      let requested = false
+      return () => {
+        if (!requested) {
+          requested = true
+          void read().then(result => { rows = result }, (error: unknown) => {
+            rows = [bad('读取' + label + '失败'), plain(error instanceof Error ? error.message : String(error))]
+          }).finally(() => { if (!active.aborted) this.redraw() })
+        }
+        return rows
       }
-      if (!answer) return
-      selection = answer
-      tab = 'config'
-      const key = answer.setting
-      if (key === 'speed' || key === 'theme') await this.displayPicker(key)
-      else if (key === 'model') await this.models()
-      else if (key === 'effort') await chooseEffort(this.ctx, this.agent, this.dialogs)
-      else if (key === 'permissions') await this.permissions()
-      else if (key === 'keybindings') await this.externalEditor(() => this.shortcuts.edit())
+    }
+    const pages = {
+      status: () => {
+        const { model, mode, effort } = this.status()
+        const { session } = this.agent
+        const { provider } = this.agent.model.current()!
+        const title = this.ctx.sessionTitle.get(session)
+        return [
+          '版本        DeepSeek Harness ' + this.version,
+          '会话名称    ' + (title ? plain(title.title) : muted('/rename 设置名称')),
+          '会话 ID     ' + session.id,
+          '工作目录    ' + plain(this.cwd),
+          '',
+          '模型        ' + model,
+          '提供方      ' + plain(provider === fastProvider ? this.fast.provider : provider),
+          '推理强度    ' + plain(effort ?? '由模型决定'),
+          '模式与权限  ' + mode,
+        ]
+      },
+      usage: loadRows('用量', async () => (await usage()).usage),
+      stats: loadRows('统计', async () => {
+        const { counts } = await usage()
+        return [...counts, '', ...await terminalHistoryStats(this.ctx, this.projects, active)]
+      }),
+    }
+    try {
+      while (!active.aborted) {
+        const prefs = this.display.global.get()
+        const { answer, changes, next } = await settingsDialog(this.dialogs, tab, selection, prefs, pages, active)
+        if (active.aborted) return
+        if (changes.length) {
+          await this.display.global.set(next)
+          this.applyPreferences(prefs.autoScroll)
+          await this.command('/config', changes.join('\n'))
+        }
+        if (!answer) return
+        selection = answer
+        tab = 'config'
+        const key = answer.setting
+        if (key === 'speed' || key === 'theme') await this.displayPicker(key)
+        else if (key === 'model') await this.models()
+        else if (key === 'effort') await chooseEffort(this.ctx, this.agent, this.dialogs)
+        else if (key === 'permissions') await this.permissions(active)
+        else if (key === 'keybindings') await this.externalEditor(() => this.shortcuts.edit())
+      }
+    } finally {
+      close.abort()
     }
   }
 
-  private async permissions(): Promise<void> {
-    const modes = this.ctx.permissionPresets.catalog().options
-    const mode = this.ctx.permissionPresets.current(this.agent.session)
-    const select = await this.dialogs.open({
-      title: '权限模式', initial: Math.max(0, modes.findIndex(m => m.value === mode)),
-      items: modes.map(m => ({ label: m.value, description: m.description ?? (m.name === m.value ? undefined : m.name), current: m.value === mode })),
-    })
-    if (!select) return
-    const next = modes[select.index]!.value
-    if (next === 'danger-full-access' && mode !== next) {
-      const consent = await this.dialogs.open({
-        title: '本次会话切换为完全访问？',
-        items: [{ label: '保留当前权限' }, { label: '切换为完全访问' }],
-        description: () => ['此模式允许在工作区之外读写文件及执行命令，并会跳过常规工具审批。'],
-      })
-      if (consent?.index !== 1) return
-    }
-    this.ctx.permissionPresets.set(this.agent.session, next)
+  private async permissions(signal: AbortSignal, sandbox = false): Promise<void> {
+    const root = this.current
+    const result = await permissions(this.ctx, this.agent, this.dialogs, signal, sandbox)
+    if (result) await this.command(sandbox ? '/sandbox' : '/permissions', result, undefined, root)
   }
 
   private async models(target?: string): Promise<void> {
@@ -747,19 +1213,28 @@ class TerminalApp implements Component {
       this.operation.abort()
       return true
     }
+    if (this.current.queue.foreground) {
+      this.current.queue.foreground.controller.abort()
+      return true
+    }
     if (this.agent.status !== 'running') return false
     this.agent.cancel({ kind: 'user' }, { keepInbox: true })
     return true
   }
 
-  private async command(label: string, result: Receipt['result'], shell?: Pick<Receipt, 'output' | 'failed' | 'jobId'>): Promise<void> {
+  private async command(label: string, result: Receipt['result'], shell?: Pick<Receipt, 'output' | 'failed' | 'jobId'>,
+    root = this.current): Promise<void> {
     if (this.disposed && !shell) return
-    const { id, seq } = this.agent.session
+    const { session } = root.handle.agent
+    const { id, seq } = session
     const item = { label, result, ...shell, seq, time: Date.now() }
-    if (!this.disposed) this.transcript.receipt(item)
+    if (!this.disposed) {
+      root.transcript.receipt(item, !!item.jobId)
+      if (shell) root.summary.local(item)
+    }
     const receipts = this.projects.table('receipts')
     const sessions = this.projects.table('sessions')
-    const cwd = shell && !sessions.get(id) ? this.cwd : undefined
+    const cwd = shell && !sessions.get(id) ? this.ctx.workingDirectory.get(session) : undefined
     if (receipts.get(id)) await receipts.update(id, items => [...items, item])
     else await receipts.put(id, [item])
     if (cwd) {
@@ -768,42 +1243,53 @@ class TerminalApp implements Component {
     }
   }
 
-  private async shell(command: string, signal: AbortSignal): Promise<void> {
-    const sandboxPolicy = this.ctx.sandboxPolicy.resolve({ session: this.agent.session })
-    const spec = this.ctx.shell.resolve({ command, workdir: this.cwd, signal, sandboxPolicy })
+  private async shell(root: RootSession, foreground: ForegroundShell): Promise<void> {
+    const { session } = root.handle.agent
+    const { command, controller: { signal } } = foreground
+    const sandboxPolicy = this.ctx.sandboxPolicy.resolve({ session })
+    const spec = this.ctx.shell.resolve({ command, workdir: this.ctx.workingDirectory.get(session), signal, sandboxPolicy })
     let execution: ShellExecution
     try {
       execution = await this.ctx.shell.execute(spec)
     } catch (error) {
       // 在沙箱准备期间中断时，执行器直接返回取消原因，进程还未启动。
-      if (signal.aborted && error === signal.reason) return this.command('!' + command, '已中断', { failed: true })
+      if (signal.aborted && error === signal.reason) return this.command('!' + command, '已中断', { failed: true }, root)
       throw error
     }
     const detached = Promise.withResolvers<JobId>()
-    const detach = () => {
+    foreground.detach = () => {
       if (execution.status !== 'running' || signal.aborted) return
-      const owner = this.agent.session.id
-      const job = background(this.ctx, owner, command, execution)
-      this.foreground = undefined
+      const job = background(this.ctx, session.id, command, execution)
+      delete foreground.detach
       detached.resolve(job)
     }
-    const foreground = this.foreground = { command, detach, started: Date.now(), tail: '' }
     const preview = setInterval(() => {
-      const { delta } = execution.readOutput()
-      if (delta) foreground.tail = plain((foreground.tail + delta).slice(-4096))
+      const { delta, lossy } = execution.readOutput()
+      foreground.lossy ||= lossy
+      if (delta) {
+        const text = plain(foreground.tail + delta)
+        const start = Math.max(0, text.length - 4096)
+        for (let i = 0; i < start; i++) {
+          if (text[i] === '\n') foreground.omitted++
+        }
+        foreground.tail = text.slice(start)
+      }
       this.redraw()
     }, 250)
     this.redraw()
     const result = await Promise.race([execution.result(), detached.promise]).finally(() => {
       clearInterval(preview)
-      this.foreground = undefined
+      delete foreground.detach
     })
     if (typeof result === 'string') {
-      const owner = this.agent.session.id
-      const registered = this.command('!' + command, '已转到后台 · /tasks 查看进度', { jobId: result })
+      const owner = session.id
+      const registered = this.command('!' + command, '已转到后台 · /tasks 查看进度', { jobId: result }, root)
       const save = this.perform(async () => {
         const note = await waitForShell(this.ctx, owner, result, spec.timeoutMs)
-        if (this.handle?.agent.session.id === owner && !this.disposed) this.transcript.note(note.text, note.failed)
+        if (this.roots.has(owner) && !this.disposed) {
+          root.transcript.settleJob(result, '!' + command, '后台任务 · ' + note.summary, note.output, note.failed)
+          root.composer.flash(note.text, 2600, 'above')
+        }
         // 快速结束的任务可能比初始记录先返回。按原会话和任务 ID 回填，避免影响后续命令。
         await registered
         if (note.output) await this.projects.table('receipts').update(owner, rows =>
@@ -813,31 +1299,18 @@ class TerminalApp implements Component {
       void save.finally(() => this.backgroundWrites.delete(save))
       return registered
     }
-    if (!this.disposed) this.refreshFiles()
+    if (root === this.current && !this.disposed) this.refreshFiles()
+    else root.composer.refreshPaths()
     const output = plain(result.stdout.text + result.stderr.text).trimEnd()
     const failed = result.aborted || result.timedOut || result.exitCode !== 0
-    await this.command('!' + command, shellDetail(result), { output, failed })
-  }
-
-  private get queued() {
-    const { nextStep, nextTurn } = this.agent.inbox
-    return [...nextStep, ...nextTurn].filter(m => m.source.kind === 'user')
+    await this.command('!' + command, shellDetail(result), { output, failed }, root)
   }
 
   private recallQueued(): boolean {
-    const messages = this.queued
-    if (!messages.length) return false
-    const blocks = messages.flatMap(message => this.agent.inbox.remove(message.id) ? message.content : [])
-    this.composer.recall(messagePrompt(blocks))
+    const input = this.current.queue.take()
+    if (!input) return false
+    this.composer.recall(input)
     return true
-  }
-
-  private sendQueued(): void {
-    // 保留队首顺序。重新提交最后一条可唤醒结束中断后的 Agent，系统注入消息仍由 DSH 处理。
-    const last = this.queued.at(-1)
-    if (!last || !this.agent.inbox.remove(last.id)) return
-    if (this.agent.status === 'running') this.agent.cancel({ kind: 'user' }, { keepInbox: true })
-    this.agent.followup(last)
   }
 
   private async submit(input: Prompt, shell: boolean): Promise<void> {
@@ -885,7 +1358,7 @@ class TerminalApp implements Component {
       if (owner !== this.handle?.agent || this.disposed) return
       if (input.parts) this.composer.addHistory(messagePrompt(content))
       if (patches) content.push({ type: 'text', text: patches })
-      owner.followup(createUserMessage({ content, source: { kind: 'user' } }))
+      this.current.queue.submit(createUserMessage({ content, source: { kind: 'user' } }))
       if (patches) selection.clear()
       return
     }
@@ -896,10 +1369,7 @@ class TerminalApp implements Component {
     const operation = this.operation = new AbortController()
     try {
       const arg = parsed?.rawInput.trim()
-      if (shell) {
-        this.foregroundWrite = this.shell(text.slice(1), operation.signal)
-        return await this.foregroundWrite
-      }
+      if (shell) return this.current.queue.submit(text.slice(1))
       const name = target ?? parsed?.name
       switch (name) {
         case 'fast':
@@ -939,10 +1409,10 @@ class TerminalApp implements Component {
         case 'theme':
           return await this.displayPicker(name === 'theme' ? 'theme' : 'speed')
         case 'focus':
-          this.focused = !this.focused
+          this.focusMode = !this.focusMode
           this.transcript.collapseAll()
-          this.transcript.configure(this.display.global.get(), this.focused)
-          return await this.command(text, this.focused ? '已开启专注视图' : '已关闭专注视图')
+          this.transcript.configure(this.display.global.get(), this.focusMode)
+          return await this.command(text, this.focusMode ? '已开启专注视图' : '已关闭专注视图')
         case 'color': {
           const color = arg ? barColors.find(name => name === arg) : barColors[Math.floor(Math.random() * (barColors.length - 1))]
           if (!color) throw new Error('可选颜色为 ' + barColors.join('、'))
@@ -952,7 +1422,7 @@ class TerminalApp implements Component {
           return await this.command(text, color === 'default' ? '已恢复默认颜色' : '输入框颜色 · ' + color)
         }
         case 'cd': {
-          if (this.agent.status === 'running') throw new Error('请在本轮结束后切换工作目录')
+          if (this.agent.status === 'running' || this.current.queue.foreground) throw new Error('请在本轮结束后切换工作目录')
           if (!arg) return await this.command(text, this.cwd)
           const path = arg === '~' || arg.startsWith('~/') ? join(homedir(), arg.slice(1)) : arg
           const current = await this.ctx.workingDirectory.set(this.agent, path, operation.signal)
@@ -966,6 +1436,13 @@ class TerminalApp implements Component {
           const selected = await selectMode(this.ctx, this.agent, this.dialogs, arg, id => this.attach(undefined, undefined, id))
           if (selected && previous === this.handle) await this.refreshSkills()
           return await this.command(text, selected ? '当前使用「' + presetName(this.currentMode) + '」' : '已取消切换')
+        }
+        case 'plugin':
+        case 'mcp':
+        case 'hooks': {
+          const notice = await pluginMenu(this.ctx, this.agent, this.dialogs, name, operation.signal)
+          if (notice) await this.command(text, notice)
+          return
         }
         case 'tools': {
           const tools = this.ctx.tools.getAll(this.agent)
@@ -994,18 +1471,24 @@ class TerminalApp implements Component {
           if (entered) await this.command(text, this.ctx.sessionTitle.rename(this.agent.session, entered).title)
           return
         }
-        case 'agents': {
-          const children = await this.ctx.subagents.listDescendants(this.agent.session.id, operation.signal)
-          const items = children.map(c => ({
-            label: c.kind === 'child' ? c.path ?? c.label ?? c.id : c.id,
-            description: c.kind === 'child' ? c.activity + ' · ' + c.mode : c.reason,
-          }))
-          await this.dialogs.open({
-            title: '子代理', items,
-            description: () => items.length ? [] : ['当前会话暂无子代理'],
-            footer: () => '↑/↓ 浏览 · Esc 关闭',
-          })
-          return
+        case 'agents':
+        case 'list-agents':
+          return await this.agents(name === 'list-agents', operation.signal)
+        case 'stop': {
+          const id = this.agent.session.id
+          await this.openBoard()
+          return await this.stopSession(id)
+        }
+        case 'background':
+          return await this.openBoard()
+        case 'fork': {
+          const fork = await this.backgroundSession(arg ? { label: arg } : undefined, true)
+          return await this.command(text, '⑂ ' + this.sessionName(fork) + ' · ' + (arg ? '已在后台启动' : '等待输入') + ' · /background 查看')
+        }
+        case 'subtask': {
+          if (!arg) return await this.command(text, '用法为 /subtask <任务>')
+          const child = await this.current.children.start(arg, operation.signal)
+          return await this.command(text, '⑂ 已委派给 @' + child + ' · /agents 查看进度')
         }
         case 'clear':
           if (arg) {
@@ -1049,8 +1532,19 @@ class TerminalApp implements Component {
         case 'rewind':
           return await this.rewind(operation.signal)
         case 'skills': {
-          const choice = await this.dialogs.open({ title: '技能', search: '搜索技能', items: this.skills })
-          if (choice) this.composer.setCommand(this.skills[choice.index]!.label)
+          const skills = this.skills
+          const choice = await this.dialogs.open({
+            title: '技能 · ' + skills.length + ' 项',
+            items: skills, search: skills.length ? '搜索技能' : undefined,
+            searchFirst: 'submit',
+            description: (_, i) => {
+              if (!skills.length) return ['当前 Agent 模式暂无可用技能']
+              const skill = skills[i]
+              return skill?.description ? [plain(skill.description)] : []
+            },
+            footer: () => skills.length ? '↑/↓ 选择 · / 搜索 · Enter 放入输入框 · Esc 关闭' : 'Esc 关闭',
+          }, operation.signal)
+          if (choice) this.composer.setCommand(skills[choice.index]!.label)
           return
         }
         case 'copy': {
@@ -1062,10 +1556,36 @@ class TerminalApp implements Component {
           if (notice) this.composer.flash(notice)
           return
         }
+        case 'memory': {
+          const file = await chooseInstructions(this.ctx, this.agent, this.dialogs, operation.signal)
+          if (!file) return
+          await this.externalEditor(() => editFile(file.absolutePath))
+          return await this.command(text, '已打开 ' + file.displayPath)
+        }
+        case 'add-dir': {
+          const root = this.current
+          const result = await addDirectory(this.ctx, this.agent, this.dialogs, operation.signal, arg)
+          return await this.command(text, result, undefined, root)
+        }
+        case 'sandbox':
         case 'permissions':
-          return await this.permissions()
+          return await this.permissions(operation.signal, name === 'sandbox')
+        case 'workflows': {
+          const id = await this.current.workflows.browse(this.dialogs, operation.signal)
+          if (!id) return
+          const child = this.current.children.members.get(id)
+          if (child) this.focusSession(this.current, child)
+          else this.composer.flash('该成员的记录未列入本次会话的子代理目录')
+          return
+        }
         case 'tasks':
-          return await tasks(this.ctx, this.agent.session.id, this.dialogs, operation.signal)
+          return await tasks(this.ctx, this.agent.session.id, this.dialogs, operation.signal, this.projects, this.current.settled, {
+            list: () => this.relatedTasks(),
+            subscribe: refresh => {
+              this.refreshTasks = refresh
+              return () => { this.refreshTasks = undefined }
+            },
+          })
         case 'diff':
           if (this.diff.open) this.diff.close()
           else if (this.terminal.columns < 110) return await this.command(text, '请把终端加宽到至少 110 列')
@@ -1077,16 +1597,23 @@ class TerminalApp implements Component {
           }
       }
     } finally {
-      this.foregroundWrite = undefined
       this.operation = undefined
     }
   }
 
   private conversation(width: number): string[] {
-    const model = this.agent.model.current()!
-    const effort = model.reasoningEffort ?? this.modelInfo?.reasoning?.defaultEffort
-    const label = (this.modelInfo?.name ?? model.model) + (effort ? ' · ' + effort : '')
+    const model = this.child?.summary.model ?? this.agent.model.current()!
+    const info = this.child ? undefined : this.modelInfo
+    const effort = model.reasoningEffort ?? info?.reasoning?.defaultEffort
+    const label = (info?.name ?? model.model) + (effort ? ' · ' + effort : '')
     const heading = header(width, this.version, label, model.provider === fastProvider ? 'CCOR Fast' : model.provider, this.cwd)
+    if (this.child) {
+      const { entry, error } = this.child
+      heading.push(accent(fit('⑂ @' + childName(this.child) + ' · ' + childStatus(this.child), width)))
+      if (entry.kind === 'child' && entry.label) heading.push(fit(plain(entry.label), width))
+      if (error) heading.push(bad(fit(error, width)))
+      heading.push('')
+    }
     const top = this.viewport.scrollTop
     const restore = this.viewport.isFollowingEnd ? undefined : this.transcript.readingPosition(width, top - this.headerRows)
     const cancel = this.searching && this.transcript.readingPosition(width, this.searching.offset - this.headerRows)
@@ -1098,7 +1625,7 @@ class TerminalApp implements Component {
     // 输入区与历史的间距由布局保留，滚动时不让正文占用这一行。
     if (this.lines.at(-1) === '') this.lines.pop()
     if (this.search) {
-      this.search.update(this.lines, this.headerRows)
+      this.search.update(this.lines, this.headerRows, width, this.transcript.commandBreaks)
       if (match !== undefined && match >= top && match < top + this.viewport.viewportHeight) {
         this.viewport.activeMatch = this.search.row
       }
@@ -1150,7 +1677,7 @@ class TerminalApp implements Component {
         const query = field.getValue()
         if (query === this.search?.query) return
         this.search = query ? new TranscriptSearch(query) : undefined
-        this.search?.update(this.lines, this.headerRows)
+        this.search?.update(this.lines, this.headerRows, this.terminal.columns, this.transcript.commandBreaks)
         if (this.search?.found) this.find(0)
         else this.viewport.scrollTo(offset)
       }
@@ -1185,10 +1712,14 @@ class TerminalApp implements Component {
   }
 
   get capturesViewportInput(): boolean {
-    return !!this.dialogs.active
+    return !!this.enteringBoard || !!this.board || !!this.dialogs.active
   }
 
   handleInput(data: string): void {
+    if (this.enteringBoard) {
+      this.enteringBoard.push(data)
+      return
+    }
     this.transcript.hover()
     const prefixed = Date.now() - this.prefixTime < 1600
     this.prefixTime = 0
@@ -1200,8 +1731,16 @@ class TerminalApp implements Component {
     if (!matchesKey(data, 'escape')) this.ui.resetTextSelection()
     if (pressed(data, 'chat:clearScreen')) return this.ui.requestRender(true)
     if (pressed(data, 'app:suspend')) return this.suspend()
+    if (this.board) return this.board.handleInput(data)
     if (this.dialogs.active) return this.dialogs.active.handleInput(data)
     if (this.verbose) return this.showTranscript(data)
+    if (this.child && !pressed(data, 'app:toggleTranscript')) {
+      return this.panels.get(this.child)!.handleInput(data, () => this.focusSession(this.current),
+        () => void this.perform(() => this.agents(false, this.lifetime.signal)))
+    }
+    if (this.composer.empty && this.display.global.get().leftArrowOpensAgents && pressed(data, 'chat:agents') && !this.operation) {
+      return void this.perform(() => this.openBoard())
+    }
     if (pressed(data, 'chat:fastMode')) {
       if (this.operation) return this.composer.flash('已有命令正在执行')
       const operation = this.operation = new AbortController()
@@ -1214,9 +1753,10 @@ class TerminalApp implements Component {
       })
       return
     }
-    if (this.foreground && pressed(data, 'task:background')) {
+    const queue = this.current.queue
+    if (queue.foreground && pressed(data, 'task:background')) {
       try {
-        this.foreground.detach()
+        queue.foreground.detach?.()
       } catch (error) {
         this.failure(error)
       }
@@ -1227,8 +1767,8 @@ class TerminalApp implements Component {
       return this.diff.scroll(pressed(data, 'app:diffFileListUp') ? -1 : 1)
     }
     if (prefixed && showingDiff && data === 'b') return void this.perform(() => this.diff.cycle(this.cwd))
-    if (prefixed && matchesKey(data, 'ctrl+s') && this.queued.length) return this.sendQueued()
-    if (matchesKey(data, 'ctrl+x') && (showingDiff || this.queued.length)) {
+    if (prefixed && matchesKey(data, 'ctrl+s') && queue.pending) return queue.sendNow()
+    if (matchesKey(data, 'ctrl+x') && (showingDiff || queue.pending)) {
       this.prefixTime = Date.now()
       return
     }
@@ -1243,14 +1783,17 @@ class TerminalApp implements Component {
   }
 
   handleMouse(event: TuiMouseEvent) {
+    if (this.board) return this.board.handleMouse(event)
     if (event.type === 'move' && this.transcript.hover()) return { handled: true, render: true }
     if (this.dialogs.active) return this.dialogs.active.handleMouse(event)
+    if (this.child && !this.verbose) return this.panels.get(this.child)!.handleMouse(event)
     if (!this.verbose) return this.composer.handleMouse({ ...event, y: event.y - this.editorOffset })
     return undefined
   }
 
   render(width: number): string[] {
     const rows = this.terminal.rows
+    if (this.board) return this.board.render(width, rows)
     if (this.dialogs.active) return this.dialogs.active.render(width, Math.max(4, rows - 2))
     if (this.verbose) {
       const rule = line('─'.repeat(width))
@@ -1279,32 +1822,52 @@ class TerminalApp implements Component {
       const compact = this.search ? count + ' · n/N 切换 · q 返回' : '  q 返回 · / 搜索 · ? 快捷键'
       return [rule, fit(muted(visibleWidth(detail) <= width ? detail : compact), width)]
     }
+    if (this.child) return this.panels.get(this.child)!.render(width, Math.max(1, rows - 2))
     const state = this.status()
-    const pending = this.queued
+    const pending = this.current.queue.labels
     const title = this.ctx.sessionTitle.get(this.agent.session)
     const editor = this.composer.render(width, { ...state, title: title?.source.kind === 'user' ? title.title : undefined, queued: pending.length > 0,
+      agentsHint: this.display.global.get().leftArrowOpensAgents && keyLabel('chat:agents') ? keyLabel('chat:agents') + ' Agents' : '',
       tips: this.display.global.get().tips, color: this.display.table('bar').get(this.agent.session.id) ?? 'default' })
     const fixedRows = editor.length
     const attached = this.diff.attachedNames
     if (attached.length) editor.unshift(fit(accent('  随下条提问发送改动 · ' + attached.join('、') + ' · 点击已附上取消'), width))
+    const children = [...this.current.children.members.values()]
     if (this.showTasks) {
       const todos = this.transcript.todos.map(t => (t.status === 'completed' ? good('✓ ') : t.status === 'in_progress' ? accent('◉ ') : '○ ') + plain(t.content))
       const jobs = this.ctx.jobs.list(this.agent.session.id).map(j => jobSummary(j) + ' · ' + plain(j.label))
+      jobs.unshift(...children.map(c => '@' + childName(c) + ' · ' + childDescription(c)))
       editor.unshift(...[...todos, ...jobs].slice(0, Math.max(1, Math.floor(rows / 4))).map(s => fit('  ' + s, width)))
+    } else {
+      const active = children.filter(childRunning).sort((a, b) => b.requests.size - a.requests.size)
+      editor.unshift(...active.slice(0, Math.min(3, Math.floor(rows / 10))).map(c =>
+        fit('  ' + accent('@' + childName(c)) + '  ' + (c.requests.values().next().value || c.summary.detail
+          || (c.entry.kind === 'child' && c.entry.label) || '运行中'), width)))
     }
-    if (this.timer) editor.unshift(this.transcript.activity.line(width, state.effort), '')
-    if (this.foreground) {
-      const { command, started, tail } = this.foreground
+    if (this.current.summary.compacting !== undefined) editor.unshift(compactionLine(this.current.summary.compacting, width), '')
+    else if (this.agent.status === 'running') editor.unshift(this.transcript.activity.line(width, state.effort), '')
+    if (this.current.queue.foreground) {
+      const { command, started, tail, omitted, lossy } = this.current.queue.foreground
       const elapsed = elapsedLabel(Date.now() - started)
-      const output = tail.trimEnd()
-      const lines = output ? output.split('\n').slice(-3) : []
-      lines.push('正在执行 ' + elapsed + ' · ' + keyLabel('task:background') + ' 转到后台')
-      editor.unshift(fit('! ' + plain(command), width),
-        ...lines.map((row, i) => muted(fit((i ? '     ' : '  ⎿  ') + row, width))), '')
+      const output = tail ? tail.replace(/\n$/u, '').split('\n') : []
+      const room = rows - 2 - editor.length
+      const title = wrap(plain(command), width - 2).slice(0, Math.max(1, room - 2))
+      const capacity = Math.max(1, Math.min(5, room - title.length - 1))
+      const lines = output.slice(-capacity)
+      const hidden = omitted + output.length - lines.length
+      const status = lossy || hidden
+        ? (lossy ? '… 已省略较早输出' : '… 另有 ' + hidden + ' 行') + ' (' + elapsed + ')'
+        : '正在执行 ' + elapsed
+      const key = keyLabel('task:background')
+      // 矮分屏先合并提示并让出间隔行，保留命令和最新输出。
+      if (room - title.length - lines.length < 3) lines.push(status + ' · ' + key)
+      else lines.push(status, key + ' 转到后台', '')
+      editor.unshift(...title.map((row, i) => (i ? '  ' : '! ') + row),
+        ...lines.map((row, i) => muted(fit((i ? '     ' : '  ⎿  ') + row, width))))
     }
     if (pending.length) {
       const summary = pending.length === 1 ? '已排队' : pending.length + ' 条消息已排队'
-      editor.unshift(...pending.slice(0, 3).map(m => prompt(pad('❯ ' + plain(messagePrompt(m.content).label), width))),
+      editor.unshift(...pending.slice(0, 3).map(label => prompt(pad(plain(label), width))),
         muted(fit('  ⎿  ' + summary + ' · Ctrl+X Ctrl+S 立即发送', width)), '')
     }
     const visible = editor.slice(-Math.max(1, rows - 2))
@@ -1318,11 +1881,9 @@ class TerminalApp implements Component {
 
   async dispose(): Promise<void> {
     this.disposed = true
-    this.diff.dispose()
-    this.composer.dispose()
+    this.lifetime.abort()
     if (this.timer) clearInterval(this.timer)
-    this.dialogs.closeAll()
-    const foregroundWrite = this.foregroundWrite
+    for (const root of this.roots.values()) root.queue.stop()
     this.operation?.abort()
     if (this.printed) this.terminal.stop()
     if (this.active) {
@@ -1334,13 +1895,9 @@ class TerminalApp implements Component {
       }
     }
     try {
-      // 前台命令写入退出结果时还要读取会话。后台命令则由会话释放时停止。
-      try {
-        await foregroundWrite
-      } finally {
-        await this.handle?.dispose()
-        await Promise.all(this.backgroundWrites)
-      }
+      // 每个会话先写完前台命令，再释放 Agent 并等待后台输出保存。
+      await Promise.all([...this.roots.values()].map(root => this.closeSession(root)))
+      await Promise.all(this.backgroundWrites)
     } finally {
       // 最后一帧可能在 drainInput 期间绘制，终端停止后再关闭界面使用的存储。
       await Promise.all([this.display?.close(), this.projects?.close()])

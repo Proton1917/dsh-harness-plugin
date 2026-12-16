@@ -1,16 +1,17 @@
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'
-import { CURSOR_MARKER, decodePrintableKey, Editor, fuzzyFilter, matchesKey, visibleWidth, type TUI, type TuiMouseEvent } from '@earendil-works/pi-tui'
+import { CURSOR_MARKER, decodePrintableKey, fuzzyFilter, getKeybindings, matchesKey, visibleWidth, type TUI, type TuiMouseEvent } from '@earendil-works/pi-tui'
 import { glob } from 'tinyglobby'
 import type { StructuredPatch } from 'diff'
-import { imageLabel, imagePrefix, promptText, readPrompt, type DraftImage, type Prompt } from './prompt.ts'
-import { accent, barColor, brand, editorTheme, fit, muted, pad, plain, selected, shortcutRows, wrap, type BarColor } from './style.ts'
+import { imagePrefix, promptText, readPrompt, type DraftImage, type Prompt } from './prompt.ts'
+import { PromptEditor } from './prompt-editor.ts'
+import { accent, barColor, brand, fit, muted, pad, plain, selected, shortcutRows, wrap, type BarColor } from './style.ts'
 import type { Choice } from './dialog.ts'
 import type { HistoryItem } from './session-menu.ts'
 import { configChoices } from './preferences.ts'
 import { Vim } from './vim.ts'
-import { label as keyLabel, pressed } from './keybindings.ts'
+import { label as keyLabel, pressed, submits } from './keybindings.ts'
 import { git, unavailable } from './git.ts'
 
 interface Completion {
@@ -60,14 +61,15 @@ async function directoryEntries(cwd: string, prefix: string, directories: boolea
 }
 
 interface Draft {
-  editor: Editor
+  editor: PromptEditor<DraftImage>
   vim: Vim | undefined
   shell: boolean
-  images: DraftImage[]
   patches: Map<string, StructuredPatch>
 }
 
-interface Actions {
+type EditKind = 'typing' | 'backspace' | 'delete'
+
+export interface ComposerActions {
   cwd(): string
   ignore(): boolean
   commands(query: string): Choice[]
@@ -89,6 +91,7 @@ interface Actions {
 
 interface Status {
   model: string
+  agentsHint?: string
   title?: string | undefined
   mode: string
   busy: boolean
@@ -99,13 +102,12 @@ interface Status {
 }
 
 export class Composer {
-  private editor: Editor
+  private editor: PromptEditor<DraftImage>
   private vim: Vim | undefined
   private shortcuts = false
   private shell = false
   private suggestions: Completion | undefined
   private files: Promise<Choice[]> | undefined
-  private images: DraftImage[] = []
   patches = new Map<string, StructuredPatch>()
   private waiting: string[] | undefined
   private stash: Draft | undefined
@@ -114,21 +116,22 @@ export class Composer {
   private hintTimer: NodeJS.Timeout | undefined
   private escapeTime = 0
   private exitTime = 0
+  private exitKey: 'Ctrl+C' | 'Ctrl+D' = 'Ctrl+C'
   private exitTimer: NodeJS.Timeout | undefined
-  private typedAt = 0
+  private editGroup: { kind: EditKind; at: number } | undefined
   private readonly history: HistoryItem[] = []
   private historyAt = 0
   private beforeHistory: Draft | undefined
   private top = 0
   private readonly choiceRows: number[] = []
 
-  constructor(private readonly ui: TUI, private readonly actions: Actions) {
+  constructor(private readonly ui: TUI, private readonly actions: ComposerActions) {
     this.editor = this.createEditor()
   }
 
   setVim(enabled: boolean): void {
     if (enabled === !!this.vim) return
-    this.editor.groupUndo(false)
+    this.finishUndoGroup()
     this.vim = enabled ? new Vim(this.editor) : undefined
     for (const draft of [this.stash, this.beforeHistory]) {
       if (!draft) continue
@@ -137,10 +140,9 @@ export class Composer {
     }
   }
 
-  private createEditor(previous?: Vim): Editor {
-    const editor = new Editor(this.ui, editorTheme)
+  private createEditor(previous?: Vim): PromptEditor<DraftImage> {
+    const editor = new PromptEditor<DraftImage>(this.ui)
     if (this.vim) this.vim = new Vim(editor, previous)
-    editor.focused = true
     editor.onChange = () => this.suggest()
     editor.onSubmit = async text => {
       if (this.vim) {
@@ -149,12 +151,11 @@ export class Composer {
       }
       if (!text.trim()) return
       const shell = this.shell
-      const input = readPrompt(shell ? '!' + text : text, this.images)
+      const input = readPrompt(shell ? '!' + text : text, editor.images)
       this.shell = false
       if (!input.parts) this.addHistory(input)
-      if (this.images.length) {
+      if (editor.images.length) {
         // 清空这一条的剪切记录，防止下一条粘回旧的图片编号。
-        this.images = []
         this.editor = this.createEditor()
       }
       const stash = this.stash
@@ -194,7 +195,6 @@ export class Composer {
     this.stash = undefined
     this.beforeHistory = undefined
     this.waiting = undefined
-    this.images = []
     this.patches.clear()
     this.editor = this.createEditor()
     this.history.length = 0
@@ -204,6 +204,11 @@ export class Composer {
 
   get entries(): readonly HistoryItem[] {
     return this.history
+  }
+
+  get empty(): boolean {
+    return !this.editor.getText() && !this.shell && !this.waiting && !this.suggestions && !this.shortcuts
+      && !this.patches.size && this.vim?.inserting !== false
   }
 
   addHistory(input: Prompt, time = Date.now()): void {
@@ -218,6 +223,7 @@ export class Composer {
   }
 
   setText(value: string): void {
+    this.finishUndoGroup()
     this.shell = !value.includes(imagePrefix) && value.startsWith('!')
     this.editor.setText(this.shell ? value.slice(1) : value)
     this.suggestions = undefined
@@ -234,7 +240,7 @@ export class Composer {
     try {
       const image = await this.actions.image()
       if (this.waiting !== waiting) return
-      this.editor.insertTextAtCursor(imageLabel(this.images.push(image)) + ' ')
+      this.editor.insertImage(image)
     } catch (error) {
       if (this.waiting !== waiting) return
       failed = true
@@ -253,8 +259,9 @@ export class Composer {
 
   recall(input: Prompt): void {
     this.waiting = undefined
+    this.finishUndoGroup()
     this.editor = this.createEditor()
-    this.images = input.parts?.filter(p => p.type === 'image') ?? []
+    this.editor.images = input.parts?.filter(p => p.type === 'image') ?? []
     this.setText(input.parts ? promptText(input.parts, true) : input.label)
     this.suggest()
   }
@@ -345,7 +352,7 @@ export class Composer {
   }
 
   private suggestFiles(prefix: string, directories: boolean) {
-    const completion: Completion = { kind: directories ? 'directory' : 'file', prefix, items: [], focus: directories ? -1 : 0 }
+    const completion: Completion = { kind: directories ? 'directory' : 'file', prefix, items: [], focus: -1 }
     this.suggestions = completion
     const query = directories ? prefix : referencePath(prefix)
     const folder = query.slice(0, query.lastIndexOf('/') + 1)
@@ -366,6 +373,7 @@ export class Composer {
   }
 
   private complete(menu: Completion, run: boolean): void {
+    this.finishUndoGroup()
     const item = menu.items[Math.max(0, menu.focus)]!
     const label = item.value ?? item.label
     this.suggestions = undefined
@@ -411,10 +419,10 @@ export class Composer {
   }
 
   private takeDraft(): Draft {
+    this.finishUndoGroup()
     // 保留整份编辑状态，光标、粘贴块和撤销历史随草稿恢复。
-    const draft = { editor: this.editor, vim: this.vim, shell: this.shell, images: this.images, patches: this.patches }
+    const draft = { editor: this.editor, vim: this.vim, shell: this.shell, patches: this.patches }
     this.editor = this.createEditor(this.vim)
-    this.images = []
     this.patches = new Map()
     this.shell = false
     this.suggestions = undefined
@@ -426,7 +434,6 @@ export class Composer {
     this.editor = draft.editor
     this.vim = draft.vim
     this.shell = draft.shell
-    this.images = draft.images
     this.patches = draft.patches
     this.suggest()
   }
@@ -450,6 +457,32 @@ export class Composer {
     this.beforeHistory = undefined
   }
 
+  private confirmExit(key: typeof this.exitKey, now: number): boolean {
+    if (key === this.exitKey && now < this.exitTime) {
+      this.actions.exit()
+      return true
+    }
+    this.exitKey = key
+    this.exitTime = now + 1600
+    clearTimeout(this.exitTimer)
+    this.exitTimer = setTimeout(() => this.ui.requestRender(), this.exitTime - now)
+    return false
+  }
+
+  private finishUndoGroup(): void {
+    if (!this.editGroup) return
+    this.editor.groupUndo(false)
+    this.editGroup = undefined
+  }
+
+  private editKind(data: string): EditKind | undefined {
+    if (this.vim?.inserting === false) return
+    const bindings = getKeybindings()
+    if (bindings.matches(data, 'tui.editor.deleteCharBackward')) return 'backspace'
+    if (bindings.matches(data, 'tui.editor.deleteCharForward')) return 'delete'
+    if (data.charCodeAt(0) >= 32 && data !== '\x7f' || decodePrintableKey(data) !== undefined) return 'typing'
+  }
+
   handleInput(data: string): void {
     if (this.waiting && !matchesKey(data, 'ctrl+c')) {
       this.waiting.push(data)
@@ -459,21 +492,18 @@ export class Composer {
     const text = this.editor.getText()
     const now = Date.now()
     const escape = matchesKey(data, 'escape')
-    const typing = this.vim?.inserting !== false && (data.charCodeAt(0) >= 32 && data !== '\x7f' || decodePrintableKey(data) !== undefined)
-    if (this.typedAt && (!typing || now - this.typedAt >= 1000)) {
-      this.editor.groupUndo(false)
-      this.typedAt = 0
-    }
+    const editing = this.editKind(data)
+    if (this.editGroup && (editing !== this.editGroup.kind || now - this.editGroup.at >= 1000)) this.finishUndoGroup()
     if (matchesKey(data, 'ctrl+c')) {
       this.waiting = undefined
       if (this.actions.interrupt()) return
-      if (now < this.exitTime) return this.actions.exit()
-      this.exitTime = now + 1600
-      this.exitTimer = setTimeout(() => this.ui.requestRender(), this.exitTime - now)
-      this.clearDraft()
+      if (!this.confirmExit('Ctrl+C', now)) this.clearDraft()
       return
     }
-    if (matchesKey(data, 'ctrl+d') && !text) return this.actions.exit()
+    if (matchesKey(data, 'ctrl+d') && !text) {
+      this.confirmExit('Ctrl+D', now)
+      return
+    }
     if (this.vim?.handle(data)) {
       this.suggestions = undefined
       this.argumentHint = ''
@@ -505,7 +535,7 @@ export class Composer {
           : (menu.focus + (up ? -1 : 1) + menu.items.length) % menu.items.length
         return
       }
-      if (matchesKey(data, 'tab') || (menu.focus >= 0 && matchesKey(data, 'enter'))) return this.complete(menu, matchesKey(data, 'enter'))
+      if (matchesKey(data, 'tab') || (menu.focus >= 0 && submits(data))) return this.complete(menu, submits(data))
     }
     if (escape) {
       if (this.actions.interrupt()) return
@@ -548,17 +578,26 @@ export class Composer {
       this.suggest()
       return
     }
-    if (matchesKey(data, 'ctrl+p')) return this.browse(-1)
-    if (matchesKey(data, 'ctrl+n') && this.historyAt < this.history.length) return this.browse(1)
+    const previous = matchesKey(data, 'ctrl+p')
+    const next = matchesKey(data, 'ctrl+n')
     if (matchesKey(data, 'up') && !text && !this.shell && this.actions.recallQueued()) return
-    if (matchesKey(data, 'up') && this.history.length && this.editor.isOnFirstVisualLine()) return this.browse(-1)
-    if (matchesKey(data, 'down') && this.historyAt < this.history.length && this.editor.isOnLastVisualLine()) return this.browse(1)
+    if ((previous || matchesKey(data, 'up')) && this.history.length && this.editor.isOnFirstVisualLine()) return this.browse(-1)
+    if ((next || matchesKey(data, 'down')) && this.historyAt < this.history.length && this.editor.isOnLastVisualLine()) return this.browse(1)
     if (matchesKey(data, 'down') && !text && !this.shell && this.actions.runningTasks()) return this.actions.tasks()
-    if (typing) {
-      if (!this.typedAt) this.editor.groupUndo(true)
-      this.typedAt = now
+    if (editing) {
+      if (!this.editGroup) this.editor.groupUndo(true)
+      this.editGroup = { kind: editing, at: now }
     }
-    this.editor.handleInput(matchesKey(data, 'ctrl+shift+_') ? '\x1f' : data.replaceAll(imagePrefix, ''))
+    if (previous) data = '\x1b[A'
+    else if (next) data = '\x1b[B'
+    else if (matchesKey(data, 'shift+left')) data = '\x1b[D'
+    else if (matchesKey(data, 'shift+right')) data = '\x1b[C'
+    else if (matchesKey(data, 'shift+home')) data = '\x1b[H'
+    else if (matchesKey(data, 'shift+end')) data = '\x1b[F'
+    else if (matchesKey(data, 'ctrl+shift+left') || matchesKey(data, 'alt+shift+left')) data = '\x1b[1;5D'
+    else if (matchesKey(data, 'ctrl+shift+right') || matchesKey(data, 'alt+shift+right')) data = '\x1b[1;5C'
+    else if (matchesKey(data, 'ctrl+shift+_')) data = '\x1f'
+    this.editor.handleInput(data)
     const updated = this.editor.getText()
     if (text !== updated) {
       this.historyAt = this.history.length
@@ -641,8 +680,8 @@ export class Composer {
     const mode = this.vim?.mode
     const exiting = Date.now() < this.exitTime
     const footer = this.shortcuts && !exiting ? shortcutRows(width) : [
-      muted('  ' + state.model),
-      '  ' + (exiting ? accent('再按一次 Ctrl+C 退出') : this.hint?.position === 'footer' ? accent(this.hint.text) : this.shell ? accent('! Shell 模式') :
+      muted('  ' + state.model + (state.agentsHint && this.empty && state.tips ? ' · ' + state.agentsHint : '')),
+      '  ' + (exiting ? accent('再按一次 ' + this.exitKey + ' 退出') : this.hint?.position === 'footer' ? accent(this.hint.text) : this.shell ? accent('! Shell 模式') :
         (mode ? accent('-- ' + mode + ' -- ') : '') + state.mode + muted(guide)),
     ]
     const prefix = this.shell ? brand('! ') : '❯ '
@@ -666,7 +705,10 @@ export class Composer {
     }
     if (event.y < this.top || event.x < 2) return undefined
     const result = this.editor.handleMouse({ ...event, x: event.x - 2, y: event.y - this.top, width: event.width - 2 })
-    if (result?.handled) this.suggest()
+    if (result?.handled) {
+      this.finishUndoGroup()
+      this.suggest()
+    }
     return result
   }
 }

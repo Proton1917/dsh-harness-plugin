@@ -59,7 +59,7 @@ overrides:
   '@deepseek-ai/dsh-workflow': 0.3.0-rc.2
 
 patchedDependencies:
-  '@earendil-works/pi-tui@1.10.0': 586960dd69a7fb1155077b24e19cc7d4eb5b64fa95c285ff21d27cdc9fc05015
+  '@earendil-works/pi-tui@1.10.0': 444aad0227a3b83c9d31a3f01d3ff49c35d71ec33882034dbf5eefc172c621fe
 
 importers:
 
@@ -381,7 +381,7 @@ importers:
         version: 3.20.0
       '@earendil-works/pi-tui':
         specifier: 1.10.0
-        version: 1.10.0(patch_hash=586960dd69a7fb1155077b24e19cc7d4eb5b64fa95c285ff21d27cdc9fc05015)
+        version: 1.10.0(patch_hash=444aad0227a3b83c9d31a3f01d3ff49c35d71ec33882034dbf5eefc172c621fe)
       diff:
         specifier: ^9.0.0
         version: 9.0.0
@@ -410,6 +410,9 @@ importers:
       '@deepseek-ai/dsh-agent-default-model':
         specifier: 0.3.0-rc.2
         version: 0.3.0-rc.2(89632c7b2448e90c1c125713151beb6d)
+      '@deepseek-ai/dsh-agent-instructions':
+        specifier: 0.3.0-rc.2
+        version: 0.3.0-rc.2(6ab159896a775eb5b1816b6a79d65e2d)
       '@deepseek-ai/dsh-agent-preset-registry':
         specifier: 0.3.0-rc.2
         version: 0.3.0-rc.2(231ef2f0ce27c4f7a6c45e8d6017d2f7)
@@ -458,6 +461,9 @@ importers:
       '@deepseek-ai/dsh-plan-mode':
         specifier: 0.3.0-rc.2
         version: 0.3.0-rc.2(e14b88c6e5ea1e60ca7d37b4f2931286)
+      '@deepseek-ai/dsh-plugin-manager':
+        specifier: 0.3.0-rc.2
+        version: 0.3.0-rc.2(1f3911e5130d146707f89c942633dc62)
       '@deepseek-ai/dsh-sandbox-policy':
         specifier: 0.3.0-rc.2
         version: 0.3.0-rc.2(5c30b5f43a0f89fe5b4463afd6692454)
@@ -497,6 +503,9 @@ importers:
       '@deepseek-ai/dsh-tool-todo':
         specifier: 0.3.0-rc.2
         version: 0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-agent@0.3.0-rc.2(f6a0fc69df0429ffb550f1ecd0721874))(@deepseek-ai/dsh-llm@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)))(@deepseek-ai/dsh-session-projection@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session-data@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)))))(@deepseek-ai/dsh-session@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)))))(@deepseek-ai/dsh-session@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0))))(@deepseek-ai/dsh-tools@0.3.0-rc.2(16d0f2f124f447a27f766fc93efb059e))
+      '@deepseek-ai/dsh-tool-workflow':
+        specifier: 0.3.0-rc.2
+        version: 0.3.0-rc.2(4570d8e3592d0feaab32b4a8170c4f15)
       '@deepseek-ai/dsh-tools':
         specifier: 0.3.0-rc.2
         version: 0.3.0-rc.2(16d0f2f124f447a27f766fc93efb059e)
@@ -11749,7 +11758,7 @@ snapshots:
 
   '@earendil-works/pi-telemetry@1.10.0': {}
 
-  '@earendil-works/pi-tui@1.10.0(patch_hash=586960dd69a7fb1155077b24e19cc7d4eb5b64fa95c285ff21d27cdc9fc05015)':
+  '@earendil-works/pi-tui@1.10.0(patch_hash=444aad0227a3b83c9d31a3f01d3ff49c35d71ec33882034dbf5eefc172c621fe)':
     dependencies:
       get-east-asian-width: 1.6.0
       marked: 18.0.11

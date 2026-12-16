@@ -4,9 +4,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { getNativeClipboard, ProcessTerminal } from '@earendil-works/pi-tui'
 import type { Preferences } from './preferences.ts'
+import type { ClipboardImage } from './prompt.ts'
 
 export class ChatTerminal extends ProcessTerminal {
   private away = false
+  private progress = false
 
   override start(input: (data: string) => void, resize: () => void): void {
     this.away = false
@@ -14,6 +16,17 @@ export class ChatTerminal extends ProcessTerminal {
       if (data === '\x1b[O' || data === '\x1b[I') this.away = data === '\x1b[O'
       input(data)
     }, resize)
+  }
+
+  override setProgress(active: boolean): void {
+    if (active === this.progress) return
+    this.progress = active
+    super.setProgress(active)
+  }
+
+  override stop(): void {
+    this.progress = false
+    super.stop()
   }
 
   notify(channel: Preferences['notifChannel'], message: '等待审批' | '等待回答' | '本轮已结束'): void {
@@ -61,10 +74,10 @@ export async function openEditor(text: string, cache: string, transcript: boolea
   }
 }
 
-export async function readImage(): Promise<Uint8Array> {
+export async function readImage(): Promise<ClipboardImage> {
   const png = await getNativeClipboard()?.getImage()
   if (!png?.length) throw new Error('请先复制一张图片')
-  return png
+  return { type: 'image', mediaType: 'image/png', data: Buffer.from(png).toString('base64') }
 }
 
 export async function copyReply(text: string): Promise<void> {

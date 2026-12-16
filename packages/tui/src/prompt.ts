@@ -2,6 +2,7 @@ import type { AttachmentAdmissionPart } from '@deepseek-ai/dsh-attachment'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 
 export type DraftImage = Extract<AttachmentAdmissionPart, { type: 'image' }>
+export type ClipboardImage = Extract<DraftImage, { data: string }>
 export type PromptPart = DraftImage | { type: 'text'; text: string }
 export interface Prompt {
   label: string
@@ -37,9 +38,8 @@ export function messagePrompt(blocks: readonly ContentBlock[]): Prompt {
   return images ? { label, parts } : { label }
 }
 
-export function readPrompt(text: string, images: readonly DraftImage[]): Prompt {
-  if (!images.length || !text.includes(imagePrefix)) return { label: text }
-  const parts: PromptPart[] = []
+export function promptParts<I extends DraftImage>(text: string, images: readonly I[]) {
+  const parts: (I | { type: 'text'; text: string })[] = []
   let start = 0
   for (const match of text.matchAll(/\u2063\[Image #(\d+)\] ?/gu)) {
     const image = images[Number(match[1]) - 1]
@@ -49,5 +49,11 @@ export function readPrompt(text: string, images: readonly DraftImage[]): Prompt 
     start = match.index + match[0].length
   }
   if (text.length > start) parts.push({ type: 'text', text: text.slice(start) })
+  return parts
+}
+
+export function readPrompt(text: string, images: readonly DraftImage[]): Prompt {
+  if (!images.length || !text.includes(imagePrefix)) return { label: text }
+  const parts = promptParts(text, images)
   return { label: promptText(parts), parts }
 }

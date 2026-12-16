@@ -7,23 +7,30 @@ interface Segment {
   endCol: number
 }
 
-function matches(lines: string[], headerRows: number, query: string): Segment[][] {
+function matches(lines: string[], headerRows: number, width: number, query: string, commandBreaks: ReadonlySet<number>): Segment[][] {
   if (!query.trim()) return []
   // 中文和长单词可能从中间折行，词间的空格也可能被换行替代。
   const words = query.trim().split(/\s+/u)
   const pattern = words.map(word => Array.from(word, char => char.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('\\n?')).join('\\s+')
   const rows = lines.slice(headerRows).map(stripTerminalSequences)
   const text = rows.map(row => row.trim())
+  // 行末剩余列足以放下下一个字符时，换行只匹配搜索词间的空白。
+  const searchable = rows.map((row, i) => {
+    const first = text[i + 1]?.codePointAt(0)
+    const wraps = first !== undefined && !commandBreaks.has(i)
+      && visibleWidth(row.trimEnd()) + visibleWidth(String.fromCodePoint(first)) > width
+    return text[i] + (wraps ? '\n' : '\r')
+  }).join('')
   const hits: Segment[][] = []
   let row = 0
   let base = 0
-  for (const match of text.join('\n').matchAll(new RegExp(pattern, 'giu'))) {
+  for (const match of searchable.matchAll(new RegExp(pattern, 'giu'))) {
     while (base + text[row]!.length <= match.index) {
       base += text[row]!.length + 1
       row++
     }
     const segments: Segment[] = []
-    const parts = match[0].split('\n')
+    const parts = match[0].split(/[\r\n]/u)
     for (const [i, part] of parts.entries()) {
       if (!part) continue
       const source = rows[row + i]!
@@ -40,6 +47,8 @@ export class TranscriptSearch {
   private hits: Segment[][] = []
   private index = -1
   private source: string[] = []
+  private width = 0
+  private rendered: string[] | undefined
 
   constructor(readonly query: string) {}
 
@@ -55,21 +64,25 @@ export class TranscriptSearch {
     return this.hits[this.index]?.[0]?.row
   }
 
-  update(lines: string[], headerRows: number): void {
-    if (this.source.length === lines.length && lines.every((s, i) => s === this.source[i])) return
+  update(lines: string[], headerRows: number, width: number, commandBreaks: ReadonlySet<number>): void {
+    if (this.width === width && this.source.length === lines.length && lines.every((s, i) => s === this.source[i])) return
+    this.width = width
+    this.rendered = undefined
     this.source = lines
-    this.hits = matches(lines, headerRows, this.query)
+    this.hits = matches(lines, headerRows, width, this.query, commandBreaks)
     const last = this.hits.length - 1
     this.index = this.index < 0 ? last : Math.min(this.index, last)
   }
 
   move(delta: number): number | undefined {
     if (!this.hits.length) return
+    this.rendered = undefined
     this.index = (this.index + delta + this.hits.length) % this.hits.length
     return this.row
   }
 
   render(): string[] {
+    if (this.rendered) return this.rendered
     const result = this.source.slice()
     let previousRow = -1
     let column = 0
@@ -89,6 +102,7 @@ export class TranscriptSearch {
       }
     }
     if (previousRow >= 0) result[previousRow] += sliceByColumn(this.source[previousRow]!, column, Infinity)
+    this.rendered = result
     return result
   }
 }

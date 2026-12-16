@@ -179,7 +179,8 @@ export function header(width: number, version: string, model: string, provider: 
 
 export function shortcutRows(width: number): string[] {
   const shortcuts = [
-    ['! 运行 Shell 命令', '/ 查看命令', '@ 补全文件路径', '/btw 临时提问', keyLabel('history:search') + ' 搜索输入历史'],
+    ['! 运行 Shell 命令', '/ 查看命令', '@ 补全文件路径', '/btw 临时提问', keyLabel('history:search') + ' 搜索输入历史',
+      '/background 会话视图', '/agents 管理子代理', '/tasks 后台任务'],
     ['Esc 连按两次清空或回退', keyLabel('chat:cycleMode') + ' 切换模式', keyLabel('chat:increaseEffort') + '/↓ 调整推理强度',
       keyLabel('app:toggleTranscript') + ' 查看详细记录', keyLabel('app:toggleTodos') + ' 切换任务列表', '\\ 加回车换行'],
     ['Ctrl+Shift+_ 撤销', keyLabel('app:suspend') + ' 挂起', keyLabel('chat:imagePaste') + ' 粘贴图片',
