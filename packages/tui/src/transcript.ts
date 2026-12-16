@@ -372,9 +372,11 @@ export class Transcript {
     this.add((width, detail) => detail === 'full' ? wrap(message, width).map(muted) : [])
   }
 
-  receipt({ label, result, failed }: Receipt): void {
-    if (typeof result === 'string') this.command(label, result, failed)
-    else this.context(label, result)
+  receipt({ label, result, output, failed, jobId }: Receipt): void {
+    if (typeof result !== 'string') return this.context(label, result)
+    if (!output) return this.command(label, result, failed)
+    const body = jobId ? result + '\n' + output : failed ? output + '\n' + result : output
+    this.command(label, body, failed)
   }
 
   private command(command: string, result: string, failed = false): void {

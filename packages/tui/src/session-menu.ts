@@ -29,6 +29,7 @@ const contextUsage = z.object({
 export type ContextUsage = z.infer<typeof contextUsage>
 const receipt = historyItem.required().extend({
   result: z.union([z.string(), contextUsage]),
+  output: z.string().optional(),
   failed: z.boolean().optional(),
   jobId: z.string().optional(),
 })
@@ -68,6 +69,7 @@ export function replay(transcript: Transcript, store: ProjectStore, id: SessionI
     while (index < item.seq && index < events.length) transcript.push(events[index++]!)
     const job = item.jobId && settled.get(item.jobId)
     if (job) transcript.receipt({ ...item, result: '后台任务 · ' + jobSummary(job), failed: jobFailed(job) })
+    else if (item.jobId) transcript.receipt({ ...item, result: '已转到后台 · 最终状态未知' })
     else transcript.receipt(item)
   }
   while (index < events.length) transcript.push(events[index++]!)

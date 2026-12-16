@@ -51,11 +51,29 @@ export function live(job: JobView) {
   return job.status === 'running' || job.status === 'stopping'
 }
 
+function taskOutput(ctx: Context, owner: SessionId, id: JobId): string {
+  const read = ctx.jobs.readAt(id, 0, owner)
+  const text = plain(read.chunks.map(c => c.text).join('')).trimEnd()
+  return read.lossy ? '已省略较早的输出\n' + text : text
+}
+
 // 用户启动的 Shell 由终端接收完成通知，DSH 会把无人接收的任务通知发给模型。
 export async function waitForShell(ctx: Context, owner: SessionId, id: JobId, timeoutMs: number) {
-  let job = await ctx.jobs.wait(id, timeoutMs, owner)
-  while (live(job)) job = await ctx.jobs.wait(id, timeoutMs, owner)
-  return { text: jobSummary(job) + ' · ' + plain(job.label) + ' · /tasks 查看输出', failed: jobFailed(job) }
+  // 切换会话时，任务注册表会在 wait 恢复前移除已结束任务。趁 settled 回调仍能读取时取出输出。
+  let output: string | undefined
+  const off = ctx.jobs.events.subscribe({ owner }, event => {
+    if (event.type === 'settled' && event.job.id === id) output = taskOutput(ctx, owner, id)
+  })
+  try {
+    let job = await ctx.jobs.wait(id, timeoutMs, owner)
+    while (live(job)) job = await ctx.jobs.wait(id, timeoutMs, owner)
+    return {
+      text: jobSummary(job) + ' · ' + plain(job.label) + ' · /tasks 查看输出',
+      failed: jobFailed(job), output: output ?? taskOutput(ctx, owner, id),
+    }
+  } finally {
+    off()
+  }
 }
 
 export async function tasks(ctx: Context, owner: SessionId, dialogs: Dialogs, signal: AbortSignal) {
@@ -107,9 +125,7 @@ export async function tasks(ctx: Context, owner: SessionId, dialogs: Dialogs, si
       get items() { return [{ label: '返回列表' }, ...(current.status === 'running' ? [{ label: '停止任务' }] : [])] },
       description: () => {
         if (removed) return ['任务记录已移除']
-        const read = ctx.jobs.readAt(job.id, 0, owner)
-        const output = read.chunks.map(c => c.text).join('')
-        return [...(read.lossy ? ['已省略较早的输出'] : []), plain(output.trimEnd() || '暂无输出')]
+        return [taskOutput(ctx, owner, job.id) || '暂无输出']
       },
       footer: () => 'Home/End 首尾 · Enter 确认 · Esc 返回',
     }, signal)

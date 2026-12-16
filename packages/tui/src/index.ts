@@ -18,7 +18,7 @@ import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-data'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-title'
-import type {} from '@deepseek-ai/dsh-shell'
+import type { ShellExecution } from '@deepseek-ai/dsh-shell'
 import type {} from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-token-meter'
@@ -130,7 +130,7 @@ class TerminalApp implements Component {
     runningTasks: () => this.operation ? 0 : this.ctx.jobs.list(this.agent.session.id).filter(live).length,
     tasks: () => this.perform(() => this.submit({ label: '/tasks' }, false)),
     interrupt: () => this.interrupt(),
-    exit: () => this.requestExit(0),
+    exit: () => this.requestExit(),
     history: query => this.perform(() => this.history(query)),
     rewind: () => this.perform(() => this.submit({ label: '/rewind' }, false)),
     image: () => this.pasteImage(),
@@ -172,6 +172,8 @@ class TerminalApp implements Component {
   private showTasks = false
   private prefixTime = 0
   private foreground: { command: string; detach: () => void; started: number; tail: string } | undefined
+  private foregroundWrite: Promise<void> | undefined
+  private readonly backgroundWrites = new Set<Promise<void>>()
   private editorOffset = 0
   private timer: NodeJS.Timeout | undefined
   private operation: AbortController | undefined
@@ -179,7 +181,7 @@ class TerminalApp implements Component {
   private active = false
   private disposed = false
 
-  constructor(private readonly ctx: Context, private readonly requestExit: (code: number) => void,
+  constructor(private readonly ctx: Context, private readonly requestExit: () => void,
     private readonly fast: FastRoute) {}
 
   private get agent(): Agent {
@@ -750,36 +752,39 @@ class TerminalApp implements Component {
     return true
   }
 
-  private async command(label: string, result: Receipt['result'], shell?: { output: string; failed?: boolean; jobId?: JobId }): Promise<void> {
-    if (this.disposed) return
+  private async command(label: string, result: Receipt['result'], shell?: Pick<Receipt, 'output' | 'failed' | 'jobId'>): Promise<void> {
+    if (this.disposed && !shell) return
     const { id, seq } = this.agent.session
-    const item = { label, result, failed: shell?.failed, jobId: shell?.jobId, seq, time: Date.now() }
-    this.transcript.receipt(shell ? { ...item, result: shell.output } : item)
+    const item = { label, result, ...shell, seq, time: Date.now() }
+    if (!this.disposed) this.transcript.receipt(item)
     const receipts = this.projects.table('receipts')
     const sessions = this.projects.table('sessions')
-    const cwd = label.startsWith('!') && !sessions.get(id) ? this.cwd : undefined
+    const cwd = shell && !sessions.get(id) ? this.cwd : undefined
     if (receipts.get(id)) await receipts.update(id, items => [...items, item])
     else await receipts.put(id, [item])
     if (cwd) {
       const project = await projectAt(cwd)
-      if (!this.disposed && !sessions.get(id)) await sessions.put(id, project)
+      if (!sessions.get(id)) await sessions.put(id, project)
     }
   }
 
   private async shell(command: string, signal: AbortSignal): Promise<void> {
     const sandboxPolicy = this.ctx.sandboxPolicy.resolve({ session: this.agent.session })
     const spec = this.ctx.shell.resolve({ command, workdir: this.cwd, signal, sandboxPolicy })
-    const execution = await this.ctx.shell.execute(spec)
+    let execution: ShellExecution
+    try {
+      execution = await this.ctx.shell.execute(spec)
+    } catch (error) {
+      // 在沙箱准备期间中断时，执行器直接返回取消原因，进程还未启动。
+      if (signal.aborted && error === signal.reason) return this.command('!' + command, '已中断', { failed: true })
+      throw error
+    }
     const detached = Promise.withResolvers<JobId>()
     const detach = () => {
       if (execution.status !== 'running' || signal.aborted) return
       const owner = this.agent.session.id
       const job = background(this.ctx, owner, command, execution)
       this.foreground = undefined
-      this.perform(async () => {
-        const note = await waitForShell(this.ctx, owner, job, spec.timeoutMs)
-        if (this.handle?.agent.session.id === owner && !this.disposed) this.transcript.note(note.text, note.failed)
-      })
       detached.resolve(job)
     }
     const foreground = this.foreground = { command, detach, started: Date.now(), tail: '' }
@@ -794,14 +799,24 @@ class TerminalApp implements Component {
       this.foreground = undefined
     })
     if (typeof result === 'string') {
-      return this.command('!' + command, '已转到后台', { output: '已转到后台 · /tasks 查看进度', jobId: result })
+      const owner = this.agent.session.id
+      const registered = this.command('!' + command, '已转到后台 · /tasks 查看进度', { jobId: result })
+      const save = this.perform(async () => {
+        const note = await waitForShell(this.ctx, owner, result, spec.timeoutMs)
+        if (this.handle?.agent.session.id === owner && !this.disposed) this.transcript.note(note.text, note.failed)
+        // 快速结束的任务可能比初始记录先返回。按原会话和任务 ID 回填，避免影响后续命令。
+        await registered
+        if (note.output) await this.projects.table('receipts').update(owner, rows =>
+          rows.map(row => row.jobId === result ? { ...row, output: note.output } : row))
+      })
+      this.backgroundWrites.add(save)
+      void save.finally(() => this.backgroundWrites.delete(save))
+      return registered
     }
-    this.refreshFiles()
-    const text = result.stdout.text + result.stderr.text
-    const status = shellDetail(result)
+    if (!this.disposed) this.refreshFiles()
+    const output = plain(result.stdout.text + result.stderr.text).trimEnd()
     const failed = result.aborted || result.timedOut || result.exitCode !== 0
-    const output = text && failed ? text.trimEnd() + '\n' + status : text || status
-    await this.command('!' + command, status, { output, failed })
+    await this.command('!' + command, shellDetail(result), { output, failed })
   }
 
   private get queued() {
@@ -839,7 +854,7 @@ class TerminalApp implements Component {
         this.perform(() => commands.put(id, [...entries, { label: text, time: Date.now(), seq }]))
       }
     }
-    if (text === '/exit' || (target === 'exit' && text === typed)) return this.requestExit(0)
+    if (text === '/exit' || (target === 'exit' && text === typed)) return this.requestExit()
     const alias = text.startsWith('/') ? modeAlias(text.slice(1), this.modes) : undefined
     if (alias) text = '/mode ' + alias.value
     if (text === '/模式') text = '/mode'
@@ -881,7 +896,10 @@ class TerminalApp implements Component {
     const operation = this.operation = new AbortController()
     try {
       const arg = parsed?.rawInput.trim()
-      if (shell) return await this.shell(text.slice(1), operation.signal)
+      if (shell) {
+        this.foregroundWrite = this.shell(text.slice(1), operation.signal)
+        return await this.foregroundWrite
+      }
       const name = target ?? parsed?.name
       switch (name) {
         case 'fast':
@@ -1059,6 +1077,7 @@ class TerminalApp implements Component {
           }
       }
     } finally {
+      this.foregroundWrite = undefined
       this.operation = undefined
     }
   }
@@ -1303,6 +1322,7 @@ class TerminalApp implements Component {
     this.composer.dispose()
     if (this.timer) clearInterval(this.timer)
     this.dialogs.closeAll()
+    const foregroundWrite = this.foregroundWrite
     this.operation?.abort()
     if (this.printed) this.terminal.stop()
     if (this.active) {
@@ -1314,7 +1334,13 @@ class TerminalApp implements Component {
       }
     }
     try {
-      await this.handle?.dispose()
+      // 前台命令写入退出结果时还要读取会话。后台命令则由会话释放时停止。
+      try {
+        await foregroundWrite
+      } finally {
+        await this.handle?.dispose()
+        await Promise.all(this.backgroundWrites)
+      }
     } finally {
       // 最后一帧可能在 drainInput 期间绘制，终端停止后再关闭界面使用的存储。
       await Promise.all([this.display?.close(), this.projects?.close()])
@@ -1342,17 +1368,21 @@ export function apply(ctx: Context, config: { fast: FastRoute }): void {
   if (values['fork-session'] && !values.continue && values.resume === undefined) throw new Error('创建分支时请用 -c 或 -r 选择会话')
   ctx.effect(() => registerFast(ctx, config.fast))
   ctx.effect(() => ctx.skills.register(initSkill))
-  const app = new TerminalApp(ctx, exit, config.fast)
+  const fail = (error: unknown) => {
+    process.stderr.write('dsh: ' + plain(String(error)) + '\n')
+    exit(1)
+  }
+  // 先由会话停止后台命令并写完历史，再交还 Host。Host 退出时会同时释放任务和存储服务。
+  let closing: Promise<void> | undefined
+  const close = (): Promise<void> => closing ??= app.dispose()
+  const app = new TerminalApp(ctx, () => { void close().then(() => exit(0), fail) }, config.fast)
   ctx.effect(() => {
     const cancel = ready.onReady(() => {
-      void app.start(values.resume, values.continue, values['fork-session']).catch((error: unknown) => {
-        process.stderr.write('dsh: ' + plain(String(error)) + '\n')
-        exit(1)
-      })
+      void app.start(values.resume, values.continue, values['fork-session']).catch(fail)
     })
     return async () => {
       cancel()
-      await app.dispose()
+      await close()
     }
   })
 }

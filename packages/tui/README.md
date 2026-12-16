@@ -61,7 +61,7 @@ Fast mode 使用本机 Router 的 DSH 入口，配置见 [cordis.patch.yml](cord
 - `/resume`、`/continue` 和 `dsh -r` 打开当前项目的会话列表。完整名称唯一时，`/resume <名称>` 可直接恢复。列表里可输入多个词搜索，按 ↓ 选择后按空格预览，回车恢复。Ctrl+A 切换所有项目，Ctrl+B 切换当前 Git 分支，Ctrl+R 改名。有多个工作树时按 Ctrl+W 切换范围。旧记录缺少分支信息时可在所有分支中查找。
 - 恢复列表中按 Ctrl+E 归档，Ctrl+S 显示归档会话。选中归档会话后再按 Ctrl+E 可取消归档。`dsh -c` 跳过归档会话，按 ID 仍可恢复原始记录。
 - 恢复和预览会话时，终端按原来的先后顺序显示本地命令、设置反馈和对话。只运行过 Shell 命令的会话可按命令查找。单独打开再取消恢复菜单会保留原来的续接目标。
-- `!` 命令的输出正文在执行时显示。终端的本地历史保存命令和退出信息，后台任务按 DSH 的任务记录显示完成、失败或停止状态。旧记录中缺少结果时，界面会标明当时只保存了命令。
+- `!` 命令的输入、终端显示的输出和退出信息会保存在本机。恢复和预览时直接显示当时的记录，长输出可点击展开。后台任务结束后保存任务详情里保留的文本，并显示完成、失败或停止状态。输出长度沿用 DSH 的保留上限。旧会话按当时已有的内容显示。
 - `dsh --resume <会话 ID>` 直接恢复指定会话。`/cd <目录>` 更改当前会话的工作目录和 DSH 工作区写入范围，Shell、文件候选和技能搜索随之切换。
 - `/branch [名称]` 从当前对话创建分支。`dsh -c --fork-session` 和 `dsh -r --fork-session` 在恢复时创建分支。原会话保留。
 - `/rewind` 选择之前的提问。可从该提问之前创建分支，也可输入补充说明，为选中提问之前或从该提问开始的对话生成摘要。摘要调用 DSH 的模型服务，原始记录留在日志里。回退对话时磁盘文件保持原状。
@@ -122,7 +122,7 @@ Git 仓库里的 `/diff` 默认按会话开始时的工作区状态、文件修�
 
 `/scroll-speed` 用 ←/→ 调整每格滚动的行数，可直接滚动预览，按 `r` 恢复自动，回车保存。iTerm2 在 Settings → Profiles → Terminal 中开启 Enable mouse reporting 后，滚轮、点击和拖选由终端界面处理。
 
-`/keybindings` 使用 VISUAL 或 EDITOR 打开 `${DSH_HOME:-$HOME/.dsh}/tui/keybindings.json`，退出编辑器后生效。终端偏好和项目记录由 DSH 保存在 `storages/tui_display` 和 `storages/tui_projects`。界面记录按会话单独保存，恢复时直接读取，模型上下文和分支仍使用 DSH 的会话日志。本地命令历史包含手动输入的 Shell 命令，请避免在命令行中直接填写密钥。
+`/keybindings` 使用 VISUAL 或 EDITOR 打开 `${DSH_HOME:-$HOME/.dsh}/tui/keybindings.json`，退出编辑器后生效。终端偏好和项目记录由 DSH 保存在 `storages/tui_display` 和 `storages/tui_projects`。界面记录按会话单独保存，模型上下文和分支仍使用 DSH 的会话日志。Shell 命令及其输出可能含有密钥或私密文件内容，请留意本机历史的访问权限。
 
 ### Vim 常用按键
 
