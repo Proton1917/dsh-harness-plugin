@@ -5,7 +5,7 @@ import type {} from '@deepseek-ai/dsh-llm-pi-ai'
 import { matchesKey } from '@earendil-works/pi-tui'
 import { z } from 'zod'
 import type { Dialogs } from './dialog.ts'
-import { muted, plain } from './style.ts'
+import { modelTag, muted, plain } from './style.ts'
 
 export interface FastRoute {
   baseURL: string
@@ -100,7 +100,7 @@ export async function fastMode(ctx: Context, agent: Agent, dialogs: Dialogs, rou
     const original = await previousSelection(ctx, agent)
     signal.throwIfAborted()
     agent.model.select(original)
-    return 'Fast mode 已关闭 · ' + original.model
+    return 'Fast mode 已关闭 · ' + modelTag(original)
   }
   await checkFast(ctx, route, signal)
   const info = await ctx.llm.resolveModelInfo(fastProvider, route.model, signal)

@@ -47,7 +47,7 @@ Fast mode 使用本机 Router 的 DSH 入口，配置见 [cordis.patch.yml](cord
 
 `/model` 与 `/effort` 用于选择模型及推理强度。按 `s` 让选择在本次会话生效，按回车将选择保存到终端 Profile。模型列表里按 `/` 或 Ctrl+F 可按名称、ID 或提供方搜索。搜索时按 Ctrl+S 选择本次会话的模型，Esc 返回完整列表。
 
-终端插件还提供两条可选线路。DSH 读取到对应凭据后，`/model` 会列出 OpenRouter 的 GPT-6.3 Astra（`OPENROUTER_API_KEY`）和本机 Router 的 Grok 4.7（`LOCAL_ROUTER_API_KEY`）。也可直接输入 `/model openai/gpt-6.3-astra` 或 `/model cc/grok-4.7`，仅切换本次会话。Grok 的实际转发目标由本机 Router 的 DSH 客户端配置决定。
+终端插件还提供两条可选线路。DSH 读取到对应凭据后，`/model` 会列出 OpenRouter 的 GPT-6.3 Astra（`OPENROUTER_API_KEY`）和本机 Router 的 Grok 4.7（`LOCAL_ROUTER_API_KEY`）。也可直接输入 `/model openai/gpt-6.3-astra` 或 `/model grok4.7`，仅切换本次会话。Grok 的实际转发目标由本机 Router 的 DSH 客户端配置决定。
 
 | 操作 | 命令与别名 |
 |---|---|

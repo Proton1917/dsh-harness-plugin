@@ -37,7 +37,7 @@ import { ChatTerminal, copyReply, editFile, openEditor, readImage } from './term
 import { addDirectory, chooseInstructions, permissions } from './workspace-menu.ts'
 import { modeAlias, modeChoice, selectMode } from './mode-menu.ts'
 import { presetName, presetSetup } from './presets.ts'
-import { accent, bad, barColors, expandedBackground, fit, good, header, line, muted, pad, plain, prompt, selectTheme, white, wrap } from './style.ts'
+import { accent, bad, barColors, expandedBackground, fit, good, header, line, modelTag, muted, pad, plain, prompt, selectTheme, white, wrap } from './style.ts'
 import { TranscriptSearch } from './transcript-search.ts'
 import { rewindCommand } from './summarize.ts'
 import { copyResponse, exportSession, sideQuestion, SideAnswer, terminalHistoryStats, usageRows } from './session-actions.ts'
@@ -788,7 +788,7 @@ class TerminalApp implements Component {
       },
       stop: target => this.stopSession(target),
       exit: this.requestExit,
-    }, id, { version: this.version, model: this.agent.model.current()!.model, cwd: this.cwd })
+    }, id, { version: this.version, model: modelTag(this.agent.model.current()!), cwd: this.cwd })
     this.ui.resetTextSelection()
     this.ui.setLayoutRoot(this)
     for (const key of keys) this.handleInput(key)
@@ -897,7 +897,7 @@ class TerminalApp implements Component {
       ? ' | ctx ' + Math.max(0, Math.floor(100 - used * 100 / capacity)) + '%' : ''
     const model = current.provider === fastProvider
       ? accent('↯ Fast') + ' · ' + plain(this.fast.provider + ' · ' + current.model.split('/').at(-1) + remaining)
-      : plain(current.model + remaining)
+      : plain(modelTag(current) + remaining)
     const preset = this.ctx.permissionPresets.current(this.agent.session)
     const plan = this.planning?.get(this.agent)
     const permission = (plan?.pending ?? plan?.active) ? accent('⏸ 计划模式') :
@@ -934,7 +934,10 @@ class TerminalApp implements Component {
     if (command === '/effort') return this.modelInfo?.reasoning?.efforts.map(e => ({ label: e.id, description: e.name })) ?? []
     if (command === '/permission') return this.ctx.permissionPresets.catalog().options.map(p => ({ label: p.value, description: p.description }))
     const models = await availableModels(this.ctx, this.agent.model.current()!)
-    return models.map(m => ({ label: m.id, value: m.provider + '/' + m.id, description: m.name + ' · ' + m.provider }))
+    return models.map(m => {
+      const label = modelTag(m)
+      return { label, value: m.provider + '/' + label, description: m.name + ' · ' + m.provider }
+    })
   }
 
   private async rewind(signal: AbortSignal): Promise<void> {
@@ -1472,7 +1475,7 @@ class TerminalApp implements Component {
           const { contextBreakdown } = this.ctx.sessionProjections.getProjections(this.agent.session, ['contextBreakdown']).values
           const tools = this.ctx.tools.getAll(this.agent).map(t => t.name)
           const skills = this.skills.map(skill => skill.label)
-          return await this.command(text, { model: this.agent.model.current()!.model, count: used, capacity, composition: contextBreakdown, tools, skills })
+          return await this.command(text, { model: modelTag(this.agent.model.current()!), count: used, capacity, composition: contextBreakdown, tools, skills })
         }
         case 'export':
           return await this.command(text, await exportSession(this.agent.session, this.cwd, this.dialogs, arg))
@@ -1615,7 +1618,7 @@ class TerminalApp implements Component {
     const model = this.child?.summary.model ?? this.agent.model.current()!
     const info = this.child ? undefined : this.modelInfo
     const effort = model.reasoningEffort ?? info?.reasoning?.defaultEffort
-    const label = (info?.name ?? model.model) + (effort ? ' · ' + effort : '')
+    const label = (info?.name ?? modelTag(model)) + (effort ? ' · ' + effort : '')
     const heading = header(width, this.version, label, model.provider === fastProvider ? 'CCOR Fast' : model.provider, this.cwd)
     if (this.child) {
       const { entry, error } = this.child

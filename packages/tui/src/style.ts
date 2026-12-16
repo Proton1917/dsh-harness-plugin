@@ -161,6 +161,12 @@ function shortPath(path: string, width: number): string {
   return fit(prefix + tail, width)
 }
 
+// 模型菜单和命令共用短名。DSH 的模型选择与会话记录仍使用 Router 目录中的 ID。
+export function modelTag(model: { provider: string } & ({ model: string } | { id: string })): string {
+  const id = 'model' in model ? model.model : model.id
+  return model.provider === 'local-router' && id === 'cc/grok-4.7' ? 'grok4.7' : id
+}
+
 export function header(width: number, version: string, model: string, provider: string, cwd: string): string[] {
   const heading = bold(accent('DeepSeek Harness')) + muted(' v' + version)
   const logo = ['   ▖▗    ▗', ' ▟█████▙▛ ', ' ▝▀▀▀▀▀▘  ']

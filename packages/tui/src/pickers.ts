@@ -10,7 +10,7 @@ import type { AskUserQuestionAnswer, AskUserQuestionRequestEvent } from '@deepse
 import type { Choice, Dialogs } from './dialog.ts'
 import { fastProvider } from './fast.ts'
 import { label as keyLabel, pressed } from './keybindings.ts'
-import { accent, muted, plain, shortcutRows } from './style.ts'
+import { accent, modelTag, muted, plain, shortcutRows } from './style.ts'
 import { Transcript, type TurnPoint } from './transcript.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -191,7 +191,7 @@ export async function availableModels(ctx: Context, current: ModelSelection): Pr
 export async function chooseModel(ctx: Context, agent: Agent, dialogs: Dialogs, target = ''): Promise<string> {
   const current = agent.model.current()!
   const picked = await pickModel(ctx, current, dialogs, target)
-  if (!picked) return '保留当前模型 ' + current.model
+  if (!picked) return '保留当前模型 ' + modelTag(current)
   if (!picked.sessionOnly) await ctx.agentDefaultModel.saveSelection(picked.selection)
   agent.model.select(picked.selection)
   return picked.label + (picked.sessionOnly ? ' · 本次会话' : ' · 已设为终端默认模型')
@@ -208,7 +208,7 @@ export async function pickModel(ctx: Context, current: ModelSelection, dialogs: 
   let index: number
   let sessionOnly = true
   if (target) {
-    const matches = models.filter(m => m.provider + '/' + m.id === target || m.id === target)
+    const matches = models.filter(m => [m.id, modelTag(m)].some(id => id === target || m.provider + '/' + id === target))
     if (matches.length !== 1) throw new Error('请从 /model 列表选择模型，或指定提供方和模型全名')
     index = models.indexOf(matches[0]!)
   } else {
@@ -216,7 +216,7 @@ export async function pickModel(ctx: Context, current: ModelSelection, dialogs: 
       title: child ? '子代理模型 · ' + child : '选择模型',
       initial: Math.max(0, models.findIndex(same)), numbered: true, sessionOnly: !child,
       search: '搜索模型或提供方', searchOnType: true,
-      items: models.map(m => ({ label: m.name || m.id, description: m.provider + ' · ' + m.id, current: same(m) })),
+      items: models.map(m => ({ label: m.name || modelTag(m), description: m.provider + ' · ' + modelTag(m), current: same(m) })),
       description: () => [muted(child ? '本次选择仅影响这个子代理。' : current.provider === fastProvider
         ? 'Fast mode 随会话保存。选择其他模型会退出 Fast mode。'
         : '回车将选择保存为终端默认模型，按 s 只用于本次会话。')],

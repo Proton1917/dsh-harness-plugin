@@ -6,7 +6,7 @@ import { compactCount, compactionLine, elapsedLabel } from './activity.ts'
 import { canMessage, childName, childRunning, childStatus, type Child, type Children } from './agent-sessions.ts'
 import { label as keyLabel, pressed, submits } from './keybindings.ts'
 import { pickModel } from './pickers.ts'
-import { accent, bad, fit, line, muted, plain } from './style.ts'
+import { accent, bad, fit, line, modelTag, muted, plain } from './style.ts'
 import { imagePrefix, promptParts, type ClipboardImage } from './prompt.ts'
 import { PromptEditor } from './prompt-editor.ts'
 import { readImage } from './terminal-actions.ts'
@@ -15,7 +15,7 @@ export function childDescription(child: Child): string {
   const { entry, summary } = child
   const mode = entry.kind === 'diagnostic' ? '' :
     { 'one-shot': '单次', continuable: '可继续', external: '外部' }[entry.mode]
-  return [childStatus(child), mode, summary.model?.model, child.error || child.requests.values().next().value || summary.detail]
+  return [childStatus(child), mode, summary.model && modelTag(summary.model), child.error || child.requests.values().next().value || summary.detail]
     .filter(Boolean).join(' · ')
 }
 
@@ -107,7 +107,7 @@ export class SubagentPanel {
     const busy = childRunning(child)
     const name = '@' + childName(child)
     const timing = !summary.started || busy ? '' : elapsedLabel(summary.updated - summary.started)
-    const status = [name, childStatus(child), this.model.model, this.model.reasoningEffort,
+    const status = [name, childStatus(child), modelTag(this.model), this.model.reasoningEffort,
       timing, transcript.usage && compactCount(transcript.usage) + ' tokens'].filter(Boolean).join(' · ')
     const rows = [accent('  ' + status)]
     if (summary.compacting !== undefined) rows.unshift(compactionLine(summary.compacting, width))

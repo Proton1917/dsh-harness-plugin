@@ -13,7 +13,7 @@ import type { Dialogs } from './dialog.ts'
 import type { DisplayStore } from './preferences.ts'
 import { messagePrompt } from './prompt.ts'
 import { resumable, type ProjectStore } from './session-menu.ts'
-import { bad, bold, markdown, muted, plain } from './style.ts'
+import { bad, bold, markdown, modelTag, muted, plain } from './style.ts'
 import { copyReply } from './terminal-actions.ts'
 import { content } from './transcript.ts'
 
@@ -215,8 +215,8 @@ export async function exportSession(session: Session, cwd: string, dialogs: Dial
 function recordUsage(byModel: Map<string, TokenUsage>, event: Extract<SessionEvent, { type: 'assistant/message' | 'compaction/summary' }>): void {
   const { usage } = event.data
   if (!usage) return
-  const { provider, model } = event.type === 'assistant/message' ? event.data.message.source : event.data
-  const key = plain(provider + '/' + model)
+  const source = event.type === 'assistant/message' ? event.data.message.source : event.data
+  const key = plain(source.provider + '/' + modelTag(source))
   const total = byModel.get(key) ?? { inputTokens: 0, outputTokens: 0 }
   total.inputTokens += usage.inputTokens
   total.outputTokens += usage.outputTokens
