@@ -4,15 +4,16 @@ This open-source repository owns independently installable DeepSeek Harness plug
 
 ## Repository scope
 
-- Keep exactly four plugin packages in this repository: `@proton1917/dsh-live-stats`, `@proton1917/dsh-web-background`, `@proton1917/dsh-brand-mascot`, and `@proton1917/dsh-medical`.
-- Each `packages/*` directory owns one npm package, one `dsh.bundle` patch, one Cordis plugin row, and its own Host/Client lifecycle. The workspace root is not a DSH plugin and must not declare `dsh.bundle`.
-- Keep the four packages independent. Do not import source files or mutable runtime state across package directories; shared behavior must first justify a separate shared package rather than an implicit coupling.
+- The four Web plugins are `@proton1917/dsh-live-stats`, `@proton1917/dsh-web-background`, `@proton1917/dsh-brand-mascot`, and `@proton1917/dsh-medical`.
+- Each installable plugin owns one npm package, one `dsh.bundle` declaration, its own Cordis plugin row and its own lifecycle. The workspace root is not a DSH plugin and must not declare `dsh.bundle`.
+- Keep packages independent. Do not import source files or mutable runtime state across package directories. Shared behavior must first justify a separate shared package.
 - Future capabilities belong in new packages under this repository, not inside an unrelated current package. Update this file, the root README, workspace configuration, and Profile installation procedure in the same change.
 - Do not copy these packages, their images, or their source into `~/deepseek-harness/packages/`. Upstream Harness updates must remain independent of this repository.
 - Public redistribution of both repository-owned image derivatives is authorized under BSD-3-Clause. Preserve the root and package-level asset notices and do not imply rights in third-party trademarks, characters, or source works beyond that authorization.
 
 ## Package ownership
 
+- `packages/tui` owns the full-screen terminal, input editing, transcript, pickers and terminal integration test. Its `tui` Profile adds the official Agent Presets, Cordis Host runner and terminal driver to `dsh-base`. Generate the preset declarations from the installed `dsh-sdk-preset` package during the build. The terminal owns stdin and stdout. Keep local reference material outside Git, builds and release packages.
 - `packages/live-stats` owns the replayable live token projection, DeepSeek tokenizer, latency/token row, TPS row, locale namespace, and their tests. Cache-hit percentage belongs in the built-in usage panel.
 - `packages/web-background` owns `background.webp`, conversation-aligned backdrop DOM, semantic theme-token overrides, and their tests.
 - `packages/brand-mascot` owns `mascot.webp`, the `sidebar.brand.mark` / `sidebar.brand.name` occupants, mascot-card and portrait-mark CSS treatment, the additive `brand-mascot:persona` system-prompt section, and their tests.
@@ -38,7 +39,8 @@ This open-source repository owns independently installable DeepSeek Harness plug
 
 ## Local integration
 
-- The `web` profile mounts `@deepseek-ai/dsh-base`, `@deepseek-ai/dsh-web-app`, and each of the four personal plugin packages exactly once. Inspect `dsh --profile web --dump-config` before changing Profile wiring.
+- The `web` profile mounts `@deepseek-ai/dsh-base`, `@deepseek-ai/dsh-web-app`, and each of the four Web plugins exactly once. Inspect `dsh --profile web --dump-config` before changing Profile wiring.
+- Install `@proton1917/dsh-tui` in the separate `tui` Profile using the [terminal instructions](packages/tui/README.md). Preserve the DSH launcher for explicit arguments and keep the terminal driver out of the Web and Desktop Profiles. The pinned pi-tui patch handles atomic folded pastes, mouse selection, prompt navigation and scrolling within the conversation pane.
 - Install and remove plugin links with `dsh plugin --profile web add <package-directory>` and `dsh plugin --profile web remove <package-name>`; never hand-edit generated Profile dependencies or bundle arrays.
 - Install and remove the fifth mode with `pnpm run medical:preset:install` and `pnpm run medical:preset:remove`. The scripts generate a private local declaration bundle in the managed directory and install/remove it through the official Profile CLI. They may update or delete only a directory carrying their management marker; an unmanaged same-name preset is never overwritten or removed.
 - QQ Bot lives in the separate `~/.dsh/profiles/qqbot` profile. Never commit its AppID, AppSecret, generated patch, or other credentials here.
@@ -51,6 +53,6 @@ This open-source repository owns independently installable DeepSeek Harness plug
 - Release compatibility names the newest DSH version that public package managers can install and that this repository has verified. A newer Harness source tag does not widen the claim until its external package dependencies are available and the plugins are rebuilt against them.
 - Inspect `git status`, the active branch, and the relevant package source and tests before editing. Preserve unrelated user changes.
 - Run `pnpm run ci`, `pnpm run pack:check`, and `git diff --check` after source, manifest, or asset changes. Asset-only changes still require a rebuild because images are inlined into each owning package's `lib/client.js`.
-- Validate user-visible changes in the real Harness Web application. Check expanded and collapsed sidebars, background alignment, live statistics, the medical enable switch and case desk, four independently installed personal bundles, and absence of duplicate plugin DOM.
-- Package-level acceptance includes an isolated install/remove check: removing one package must retract only that package's capability while the other three remain active. Removing the medical package also requires removing its managed Agent Preset first.
+- Validate Web changes in the real Harness Web application. Check expanded and collapsed sidebars, background alignment, live statistics, the medical enable switch and case desk, four independently installed Web bundles, and absence of duplicate plugin DOM. Check terminal changes through the installed CLI in a PTY, including keyboard focus, resize, and terminal restoration.
+- Package-level acceptance includes an isolated install/remove check. Removing a plugin retracts only its own capability. Removing the medical package also requires removing its managed Agent Preset first.
 - Commit intentional changes, push the current feature branch to `Proton1917/dsh-harness-plugin`, and open or update the pull request that owns the change. Do not add an unrelated refactor to the brand/background repair pull request and do not claim `main` contains a change until it is merged.

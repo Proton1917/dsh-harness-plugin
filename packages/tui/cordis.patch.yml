@@ -1,0 +1,15 @@
+- id: hmr
+  disabled: true
+
+- insert:
+    - id: cordis-host-runner
+      name: '@deepseek-ai/dsh-cordis-host-runner'
+    - id: tui
+      name: '@proton1917/dsh-tui'
+      config:
+        fast:
+          baseURL: http://127.0.0.1:43177
+          apiKeyEnv: LOCAL_ROUTER_API_KEY
+          model: ccor/deepseek/deepseek-v4.1-flash-1214
+          provider: modal/fast
+          contextWindow: 1048576

@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/Proton1917/dsh-harness-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/Proton1917/dsh-harness-plugin/actions/workflows/ci.yml)
 
-这个公开仓库包含四个可独立安装的 DeepSeek Harness 插件。每个包拥有一个 `dsh.bundle` 配置层，可单独安装、移除和升级，不修改 Harness 源码。本项目由社区维护，不属于 DeepSeek 官方产品，也不表示官方背书。
+本仓库由社区维护，提供四个 DeepSeek Harness Web 插件和一个终端界面。每个插件拥有独立的 `dsh.bundle` 配置层，可单独安装、移除和升级。DeepSeek 官方未参与维护或背书。
 
 ## 插件
 
@@ -14,10 +14,13 @@
 | `@proton1917/dsh-web-background` | 提供与对话区域对齐的背景和语义玻璃主题 |
 | `@proton1917/dsh-brand-mascot` | 提供可选的侧栏角色、品牌样式和 Agent 人设 |
 | `@proton1917/dsh-medical` | 提供默认关闭的医学病例面板和不使用工具的医学模式 |
+| [`@proton1917/dsh-tui`](packages/tui/README.md) | 全屏终端输入、DSH 模式切换、流式对话、工具结果、权限审批和会话恢复 |
 
-四个包不相互导入源码或共享可变运行状态。移除一个包时，只撤回它拥有的 Cordis 注册、DOM、样式、Projection、命令和插槽。
+每个包独立管理源码和运行状态。移除一个包时，只撤回它拥有的 Cordis 注册、界面、样式、Projection、命令和插槽。
 
 ## 安装正式发布包
+
+本节的发布包适用于四个 Web 插件。[终端界面](packages/tui/README.md) 从源码目录安装到独立的 Profile。
 
 `v0.1.0` 面向 registry 可安装的 DSH `0.1.1-rc.2`。可将一个或多个预构建 tarball 直接安装到 Web Profile：
 
@@ -69,7 +72,7 @@ dsh plugin --profile web add ./packages/medical
 pnpm run medical:preset:install
 ```
 
-workspace 根目录不是 DSH Bundle，不能作为第五个包安装。
+请从各包目录安装插件。安装终端界面时运行 `dsh plugin --profile tui add ./packages/tui`，然后运行 `dsh tui`。设置 [zsh 快捷入口](packages/tui/README.md) 后，直接运行 `dsh` 即可进入终端界面。
 
 ## 医学数据和输出边界
 
@@ -81,7 +84,7 @@ workspace 根目录不是 DSH Bundle，不能作为第五个包安装。
 
 ## 兼容性
 
-不可变的 `v0.1.0` 发布资产面向 DSH `0.1.1-rc.2` 构建并完成验证。当前 `main` 源码面向 DSH `0.2.2-rc.3`，开发依赖固定使用 npm 的精确版本。DSH `0.1.1-rc.2` 请使用 `v0.1.0` tarball；DSH `0.2.2-rc.3` 请使用当前源码。
+`v0.1.0` 的四个 Web 发布包适配 DSH `0.1.1-rc.2`。当前源码适配 DSH `0.3.0-rc.2`，开发依赖固定使用 npm 的精确版本。
 
 ## 开发
 
@@ -93,9 +96,9 @@ pnpm audit
 git diff --check
 ```
 
-`pnpm run ci` 运行各包的类型检查、单元测试和构建。`pnpm run pack:check` 检查每个 tarball 的实际文件。涉及界面的改动还需要在真实 Harness Web 中确认。
+`pnpm run ci` 先检查类型、构建各包，再执行测试。终端测试在独立的 DSH 主目录内安装构建好的插件，并在 PTY 中编辑草稿。`pnpm run pack:check` 检查每个 tarball 的实际文件。Web 改动在 Harness Web 中确认，终端改动在交互式终端中确认。
 
-依赖维护使用 `pnpm audit` 检查生产和开发依赖及全部严重等级。`pnpm-workspace.yaml` 中限定版本或父包的 override 为固定的 DSH 兼容依赖、HTTP 处理、URI 与 IP 解析、Zod、Hono、Vite、MCP Client 与 Server、图片解码和 LibreOffice 依赖选择安全补丁。MCP SDK 使用 `@hono/node-server 2.1.6` 修复路径处理和 WebSocket 升级安全问题；Hono 使用 `4.13.16` 修复 mount、路由、CSS、CSRF 和表单校验问题。qs override 选择 `6.16.1` 修复 `GHSA-6pq8-jhm2-2vcw`，覆盖 MCP SDK 的 Express 依赖。插件包要求 Vitest `^4.1.12`，Live Stats 精确固定 Zod `4.6.6`，与 DSH 共用 schema 类型。工作区显式安装 MCP SDK `1.32.0`，满足 Google GenAI 的可选 peer 依赖。这些 override 适用于本工作区；官方 Desktop Host 通过应用内置更新机制获取依赖更新。
+依赖维护使用 `pnpm audit` 检查生产和开发依赖及全部严重等级。`pnpm-workspace.yaml` 中限定版本或父包的 override 为固定的 DSH 兼容依赖、HTTP 处理、URI 与 IP 解析、Zod、Hono、Vite、MCP Client 与 Server、图片解码和 LibreOffice 依赖选择安全补丁。MCP SDK 使用 `@hono/node-server 2.1.6` 修复路径处理和 WebSocket 升级安全问题。Hono 使用 `4.13.16` 修复 mount、路由、CSS、CSRF 和表单校验问题。qs override 选择 `6.16.1` 修复 `GHSA-6pq8-jhm2-2vcw`，覆盖 MCP SDK 的 Express 依赖。四个 Web 插件使用 Vitest `^4.1.12`，终端插件使用 `node:test`。Live Stats 精确固定 Zod `4.6.6`，与 DSH 共用 schema 类型。工作区显式安装 MCP SDK `1.32.0`，满足 Google GenAI 的可选 peer 依赖。这些 override 适用于本工作区。官方 Desktop Host 通过应用内置更新机制获取依赖更新。
 
 ## 品牌与许可证
 

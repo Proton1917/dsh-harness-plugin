@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 [![CI](https://github.com/Proton1917/dsh-harness-plugin/actions/workflows/ci.yml/badge.svg)](https://github.com/Proton1917/dsh-harness-plugin/actions/workflows/ci.yml)
 
-This public repository contains four independently installable plugins for DeepSeek Harness. Each package owns one `dsh.bundle` layer and can be installed, removed, or upgraded without changing the Harness source tree. This is a third-party community project and is not an official DeepSeek product or endorsement.
+This community repository contains four Web plugins and a terminal interface for DeepSeek Harness. Each package owns one `dsh.bundle` layer and can be installed, removed, or upgraded independently. DeepSeek does not sponsor or endorse the project.
 
 ## Plugins
 
@@ -14,10 +14,13 @@ This public repository contains four independently installable plugins for DeepS
 | `@proton1917/dsh-web-background` | A conversation-aligned background and semantic glass-theme overrides |
 | `@proton1917/dsh-brand-mascot` | Optional sidebar mascot, brand treatment, and agent persona |
 | `@proton1917/dsh-medical` | A disabled-by-default medical case desk and a toolless Medical Agent Preset |
+| [`@proton1917/dsh-tui`](packages/tui/README.md) | Full-screen terminal with DSH Agent Presets, streaming chat, tool results, approvals and session history |
 
 The packages do not import source or mutable runtime state from one another. Removing one package retracts only the Cordis registrations, DOM, styles, projections, commands, or slots that it owns.
 
 ## Install the release packages
+
+The release commands below cover the Web plugins. The [terminal installation](packages/tui/README.md) uses its own Profile and the source checkout.
 
 The `v0.1.0` release targets the registry-installable DSH `0.1.1-rc.2` line. Install one or more prebuilt tarballs directly into the Web Profile:
 
@@ -69,7 +72,7 @@ dsh plugin --profile web add ./packages/medical
 pnpm run medical:preset:install
 ```
 
-The workspace root is not a DSH Bundle and cannot be installed as a fifth package.
+Install each package from its directory. For the terminal interface, run `dsh plugin --profile tui add ./packages/tui` and launch `dsh tui`. The [zsh shortcut](packages/tui/README.md) makes `dsh` open the terminal directly.
 
 ## Medical data and output boundaries
 
@@ -81,7 +84,7 @@ The output supports medical education, research, and clinician-reviewed decision
 
 ## Compatibility
 
-The immutable `v0.1.0` release assets were built and verified for DSH `0.1.1-rc.2`. The current `main` source checkout targets DSH `0.3.0-rc.2`, with exact development dependencies from npm. Install the `v0.1.0` tarballs with DSH `0.1.1-rc.2`; use the current source checkout with DSH `0.3.0-rc.2`.
+The four `v0.1.0` Web packages target DSH `0.1.1-rc.2`. The current source checkout targets DSH `0.3.0-rc.2`, with exact DSH development dependencies from npm.
 
 ## Development
 
@@ -93,9 +96,9 @@ pnpm audit
 git diff --check
 ```
 
-`pnpm run ci` runs package type checks, unit tests, and builds. `pnpm run pack:check` inspects the files shipped by every tarball. User-visible changes also require validation in the real Harness Web application.
+`pnpm run ci` checks types, builds each package and runs the tests. The terminal test installs the built plugin in an isolated DSH home and edits a draft in a PTY. `pnpm run pack:check` lists the files shipped by each tarball. Validate Web changes in Harness Web and terminal changes in an interactive terminal.
 
-Dependency maintenance includes `pnpm audit` across production and development dependencies and all severity levels. The scoped overrides in `pnpm-workspace.yaml` select security patches for the pinned DSH assembly, HTTP handling, URI and IP parsing, Zod, Hono, Vite, MCP clients and servers, image decoding, and LibreOffice dependency. MCP SDK uses `@hono/node-server 2.1.6` for the path handling and WebSocket upgrade security fixes; Hono uses `4.13.16` for its mount, router, CSS, CSRF, and form-validation fixes. The qs override selects `6.16.1` for `GHSA-6pq8-jhm2-2vcw`, including Express dependencies of MCP SDK. The plugin packages require Vitest `^4.1.12`; Live Stats pins Zod `4.6.6` to share DSH's schema types. The workspace explicitly installs MCP SDK `1.32.0` to provide Google GenAI's optional peer. These overrides apply to this workspace; the official Desktop Host receives its dependencies through the application's built-in updater.
+Dependency maintenance includes `pnpm audit` across production and development dependencies and all severity levels. The scoped overrides in `pnpm-workspace.yaml` select security patches for the pinned DSH assembly, HTTP handling, URI and IP parsing, Zod, Hono, Vite, MCP clients and servers, image decoding, and LibreOffice dependency. MCP SDK uses `@hono/node-server 2.1.6` for the path handling and WebSocket upgrade security fixes. Hono uses `4.13.16` for its mount, router, CSS, CSRF, and form-validation fixes. The qs override selects `6.16.1` for `GHSA-6pq8-jhm2-2vcw`, including Express dependencies of MCP SDK. The Web plugins use Vitest `^4.1.12` and the terminal uses `node:test`. Live Stats pins Zod `4.6.6` to share DSH's schema types. The workspace explicitly installs MCP SDK `1.32.0` to provide Google GenAI's optional peer. These overrides apply to this workspace. The official Desktop Host receives its dependencies through the application's built-in updater.
 
 ## Brand and licenses
 

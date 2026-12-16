@@ -1,0 +1,663 @@
+diff --git a/dist/components/editor.d.ts b/dist/components/editor.d.ts
+index 577a578a838815382d14447f8581826e618f1f1d..2b3f5218b75c65afcf062a2bce90067e2f8e8e29 100644
+--- a/dist/components/editor.d.ts
++++ b/dist/components/editor.d.ts
+@@ -77,7 +77,7 @@ export declare class Editor implements Component, Focusable {
+     /** Set of currently valid paste IDs, for marker-aware segmentation. */
+     private validPasteIds;
+     /** Segment text with paste-marker awareness, only merging markers with valid IDs. */
+-    private segment;
++    segment(text: string, mode: "grapheme" | "word"): Iterable<Intl.SegmentData>;
+     getPaddingX(): number;
+     setPaddingX(padding: number): void;
+     getAutocompleteMaxVisible(): number;
+@@ -89,8 +89,8 @@ export declare class Editor implements Component, Focusable {
+      */
+     addToHistory(text: string): void;
+     private isEditorEmpty;
+-    private isOnFirstVisualLine;
+-    private isOnLastVisualLine;
++    isOnFirstVisualLine(): boolean;
++    isOnLastVisualLine(): boolean;
+     private navigateHistory;
+     private exitHistoryBrowsing;
+     /** Internal setText that doesn't reset history state - used by navigateHistory */
+@@ -110,17 +110,20 @@ export declare class Editor implements Component, Focusable {
+      */
+     getExpandedText(): string;
+     getLines(): string[];
++    getVisibleLines(): { logicalLine: number; startCol: number; length: number }[];
+     getCursor(): {
+         line: number;
+         col: number;
+     };
++    editAt(text: string, offset: number): void;
++    groupUndo(enabled: boolean): void;
+     setText(text: string): void;
+     /**
+      * Insert text at the current cursor position.
+      * Used for programmatic insertion (e.g., clipboard image markers).
+      * This is atomic for undo - single undo restores entire pre-insert state.
+      */
+-    insertTextAtCursor(text: string): void;
++    insertTextAtCursor(text: string, replaceBefore?: number): void;
+     /**
+      * Normalize text for editor storage:
+      * - Normalize line endings (\r\n and \r -> \n)
+diff --git a/dist/components/editor.js b/dist/components/editor.js
+index 536dfcc7669c5085d8c37ade91effea86d17f3f8..cf1a45596f0d53480861237e50c0b23a45515a0a 100644
+--- a/dist/components/editor.js
++++ b/dist/components/editor.js
+@@ -8,13 +8,14 @@ import { findWordBackward, findWordForward } from "../word-navigation.js";
+ import { SelectList } from "./select-list.js";
+ const graphemeSegmenter = getGraphemeSegmenter();
+ const wordSegmenter = getWordSegmenter();
+-/** Regex matching paste markers like `[paste #1 +123 lines]` or `[paste #2 1234 chars]`. */
+-const PASTE_MARKER_REGEX = /\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]/g;
++const PASTE_MARKER_REGEX = /\[Pasted text #(\d+)( (\+\d+ lines|\d+ chars))?\]/g;
++// 图片标签有不可见的前缀，手输的同名文本仍然逐字编辑。
++const ATOMIC_MARKER = new RegExp(PASTE_MARKER_REGEX.source + "|\\u2063\\[Image #\\d+\\]", "g");
+ /** Non-global version for single-segment testing. */
+-const PASTE_MARKER_SINGLE = /^\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]$/;
++const PASTE_MARKER_SINGLE = /^\[Pasted text #(\d+)( (\+\d+ lines|\d+ chars))?\]$/;
+ /** Check if a segment is a paste marker (i.e. was merged by segmentWithMarkers). */
+ function isPasteMarker(segment) {
+-    return segment.length >= 10 && PASTE_MARKER_SINGLE.test(segment);
++    return segment.length >= 10 && (PASTE_MARKER_SINGLE.test(segment) || segment.startsWith("\u2063[Image #"));
+ }
+ /**
+  * A segmenter that wraps Intl.Segmenter and merges graphemes that fall
+@@ -25,14 +26,13 @@ function isPasteMarker(segment) {
+  */
+ function segmentWithMarkers(text, baseSegmenter, validIds) {
+     // Fast path: no paste markers in the text or no valid IDs.
+-    if (validIds.size === 0 || !text.includes("[paste #")) {
++    if ((validIds.size === 0 || !text.includes("[Pasted text #")) && !text.includes("\u2063[Image #")) {
+         return baseSegmenter.segment(text);
+     }
+     // Find all marker spans with valid IDs.
+     const markers = [];
+-    for (const m of text.matchAll(PASTE_MARKER_REGEX)) {
+-        const id = Number.parseInt(m[1], 10);
+-        if (!validIds.has(id))
++    for (const m of text.matchAll(ATOMIC_MARKER)) {
++        if (m[1] && !validIds.has(Number(m[1])))
+             continue;
+         markers.push({ start: m.index, end: m.index + m[0].length });
+     }
+@@ -260,6 +260,11 @@ export class Editor {
+     snappedFromCursorCol = null;
+     // Undo support
+     undoStack = new UndoStack();
++    undoGroup;
++    groupUndo(enabled) {
++        this.undoGroup = enabled ? "start" : undefined;
++        this.lastAction = null;
++    }
+     onSubmit;
+     onChange;
+     disableSubmit = false;
+@@ -643,7 +648,7 @@ export class Editor {
+             return;
+         }
+         if (kb.matches(data, "tui.editor.deleteWordBackward")) {
+-            this.deleteWordBackwards();
++            this.deleteWordBackwards(matchesKey(data, "ctrl+w"));
+             return;
+         }
+         if (kb.matches(data, "tui.editor.deleteWordForward")) {
+@@ -881,12 +886,7 @@ export class Editor {
+         return this.state.lines.join("\n");
+     }
+     expandPasteMarkers(text) {
+-        let result = text;
+-        for (const [pasteId, pasteContent] of this.pastes) {
+-            const markerRegex = new RegExp(`\\[paste #${pasteId}( (\\+\\d+ lines|\\d+ chars))?\\]`, "g");
+-            result = result.replace(markerRegex, () => pasteContent);
+-        }
+-        return result;
++        return text.replace(PASTE_MARKER_REGEX, (marker, id) => this.pastes.get(Number(id)) ?? marker);
+     }
+     /**
+      * Get text with paste markers expanded to their actual content.
+@@ -898,9 +898,27 @@ export class Editor {
+     getLines() {
+         return [...this.state.lines];
+     }
++    getVisibleLines() {
++        return this.buildVisualLineMap(this.lastWidth).slice(this.scrollOffset, this.scrollOffset + this.renderedVisibleLineCount);
++    }
+     getCursor() {
+         return { line: this.state.cursorLine, col: this.state.cursorCol };
+     }
++    // 模态编辑按同一套字素边界移动光标。一次替换只产生一条撤销记录，保留折叠粘贴。
++    editAt(text, offset) {
++        const changed = text !== this.getText();
++        if (changed) {
++            this.pushUndoSnapshot();
++            this.state.lines = text.split("\n");
++        }
++        const prefix = text.slice(0, offset);
++        this.state.cursorLine = prefix.split("\n").length - 1;
++        this.setCursorCol(prefix.length - prefix.lastIndexOf("\n") - 1);
++        this.lastAction = null;
++        this.exitHistoryBrowsing();
++        if (changed)
++            this.onChange?.(text);
++    }
+     setText(text) {
+         this.cancelAutocomplete();
+         this.lastAction = null;
+@@ -919,14 +937,14 @@ export class Editor {
+      * Used for programmatic insertion (e.g., clipboard image markers).
+      * This is atomic for undo - single undo restores entire pre-insert state.
+      */
+-    insertTextAtCursor(text) {
++    insertTextAtCursor(text, replaceBefore = 0) {
+         if (!text)
+             return;
+         this.cancelAutocomplete();
+         this.pushUndoSnapshot();
+         this.lastAction = null;
+         this.exitHistoryBrowsing();
+-        this.insertTextAtCursorInternal(text);
++        this.insertTextAtCursorInternal(text, replaceBefore);
+     }
+     /**
+      * Normalize text for editor storage:
+@@ -941,19 +959,19 @@ export class Editor {
+      * Does not push undo snapshots or trigger autocomplete - caller is responsible.
+      * Normalizes line endings and calls onChange once at the end.
+      */
+-    insertTextAtCursorInternal(text) {
++    insertTextAtCursorInternal(text, replaceBefore = 0) {
+         if (!text)
+             return;
+         // Normalize line endings and tabs
+         const normalized = this.normalizeText(text);
+         const insertedLines = normalized.split("\n");
+         const currentLine = this.state.lines[this.state.cursorLine] || "";
+-        const beforeCursor = currentLine.slice(0, this.state.cursorCol);
++        const beforeCursor = currentLine.slice(0, this.state.cursorCol - replaceBefore);
+         const afterCursor = currentLine.slice(this.state.cursorCol);
+         if (insertedLines.length === 1) {
+             // Single line - insert at cursor position
+             this.state.lines[this.state.cursorLine] = beforeCursor + normalized + afterCursor;
+-            this.setCursorCol(this.state.cursorCol + normalized.length);
++            this.setCursorCol(beforeCursor.length + normalized.length);
+         }
+         else {
+             // Multi-line insertion
+@@ -1066,17 +1084,22 @@ export class Editor {
+         }
+         // Split into lines to check for large paste
+         const pastedLines = filteredText.split("\n");
+-        // Check if this is a large paste (> 10 lines or > 1000 characters)
+         const totalChars = filteredText.length;
+-        if (pastedLines.length > 10 || totalChars > 1000) {
++        if (pastedLines.length > 3 || totalChars > 1000) {
++            const prefix = this.state.lines[this.state.cursorLine].slice(0, this.state.cursorCol);
++            const previous = [...prefix.matchAll(PASTE_MARKER_REGEX)].at(-1);
++            if (previous && previous.index + previous[0].length === prefix.length && this.pastes.get(Number(previous[1])) === filteredText) {
++                // 展开和移除标签属于同一次粘贴，共用本次的撤销记录。
++                this.insertTextAtCursorInternal(filteredText, previous[0].length);
++                return;
++            }
+             // Store the paste and insert a marker
+             this.pasteCounter++;
+             const pasteId = this.pasteCounter;
+             this.pastes.set(pasteId, filteredText);
+-            // Insert marker like "[paste #1 +123 lines]" or "[paste #1 1234 chars]"
+-            const marker = pastedLines.length > 10
+-                ? `[paste #${pasteId} +${pastedLines.length} lines]`
+-                : `[paste #${pasteId} ${totalChars} chars]`;
++            const marker = pastedLines.length > 3
++                ? `[Pasted text #${pasteId} +${pastedLines.length - 1} lines]`
++                : `[Pasted text #${pasteId} ${totalChars} chars]`;
+             this.insertTextAtCursorInternal(marker);
+             return;
+         }
+@@ -1164,7 +1187,7 @@ export class Editor {
+                     const x = Number(idGroup);
+                     if (x <= targetId)
+                         return fullMatch;
+-                    return `[paste #${x - 1}${suffixGroup ?? ""}]`;
++                    return `[Pasted text #${x - 1}${suffixGroup ?? ""}]`;
+                 }));
+             }
+             line = this.state.lines[this.state.cursorLine] || "";
+@@ -1391,7 +1414,7 @@ export class Editor {
+             this.onChange(this.getText());
+         }
+     }
+-    deleteWordBackwards() {
++    deleteWordBackwards(byWhitespace) {
+         this.exitHistoryBrowsing();
+         const currentLine = this.state.lines[this.state.cursorLine] || "";
+         // If at start of line, behave like backspace at column 0 (merge with previous line)
+@@ -1413,8 +1436,27 @@ export class Editor {
+             // Save lastAction before cursor movement (moveWordBackwards resets it)
+             const wasKill = this.lastAction === "kill";
+             const oldCursorCol = this.state.cursorCol;
+-            this.moveWordBackwards();
+-            const deleteFrom = this.state.cursorCol;
++            let deleteFrom = oldCursorCol;
++            if (byWhitespace) {
++                // Ctrl+W 按空白分隔路径和正文，折叠粘贴块单独删除。
++                const segments = [...this.segment(currentLine.slice(0, oldCursorCol), "word")];
++                let inWord = false;
++                for (const { segment, index } of segments.reverse()) {
++                    if (isPasteMarker(segment)) {
++                        if (!inWord) deleteFrom = index;
++                        break;
++                    }
++                    if (isWhitespaceChar(segment)) {
++                        if (inWord) break;
++                    }
++                    else inWord = true;
++                    deleteFrom = index;
++                }
++            }
++            else {
++                this.moveWordBackwards();
++                deleteFrom = this.state.cursorCol;
++            }
+             this.setCursorCol(oldCursorCol);
+             const deletedText = currentLine.slice(deleteFrom, this.state.cursorCol);
+             this.killRing.push(deletedText, { prepend: true, accumulate: wasKill });
+@@ -1753,9 +1795,15 @@ export class Editor {
+         }
+     }
+     pushUndoSnapshot() {
++        if (this.undoGroup === "recorded")
++            return;
++        if (this.undoGroup === "start")
++            this.undoGroup = "recorded";
+         this.undoStack.push({ state: this.state, pastes: this.pastes, pasteCounter: this.pasteCounter });
+     }
+     undo() {
++        if (this.undoGroup)
++            this.groupUndo(true);
+         this.exitHistoryBrowsing();
+         const snapshot = this.undoStack.pop();
+         if (!snapshot)
+diff --git a/dist/components/stack.js b/dist/components/stack.js
+index 46c0ceb98a5d6aa8d3fa792825fd499b4424e00f..a6639c54d95166553e2aad7b1b89b0f7df84d0f8 100644
+--- a/dist/components/stack.js
++++ b/dist/components/stack.js
+@@ -76,12 +76,13 @@ function distribute(sizes, entries, amount, mode) {
+         const totalWeight = candidates.reduce((sum, { entry, index }) => {
+             return sum + (mode === "grow" ? (entry.grow ?? 0) : (entry.shrink ?? 1) * Math.max(1, sizes[index]));
+         }, 0);
++        const available = remaining;
+         let distributed = 0;
+         for (const { entry, index } of candidates) {
+             if (remaining <= 0)
+                 break;
+             const weight = mode === "grow" ? (entry.grow ?? 0) : (entry.shrink ?? 1) * Math.max(1, sizes[index]);
+-            const proposed = Math.max(1, Math.floor((remaining * weight) / totalWeight));
++            const proposed = Math.max(1, Math.floor((available * weight) / totalWeight));
+             const capacity = mode === "grow"
+                 ? (entry.maxSize ?? Number.MAX_SAFE_INTEGER) - sizes[index]
+                 : sizes[index] - (entry.minSize ?? 0);
+diff --git a/dist/layout.js b/dist/layout.js
+index 8b8ffcf18dda28a1d94814dad40b10568196b450..1f1d637965efa82f95fdb2c43c418fa3adb5db65 100644
+--- a/dist/layout.js
++++ b/dist/layout.js
+@@ -2,7 +2,7 @@ import { allocateStackSizes, visibleStackEntries } from "./components/stack.js";
+ import { getLayoutNode } from "./layout-node.js";
+ import { cropKittyImageLine, getKittyImageMetadata, getMaxKittyImageRows, isImageLine } from "./terminal-image.js";
+ import { CURSOR_MARKER, compositeTuiLine } from "./tui.js";
+-import { extractAnsiCode, getActiveBackgroundAnsi, getGraphemeCellRange, sliceByColumn, visibleWidth, } from "./utils.js";
++import { extractAnsiCode, getActiveBackgroundAnsi, getGraphemeCellRange, sliceByColumn, stripTerminalSequences, visibleWidth, } from "./utils.js";
+ const OSC133_ZONE_PREFIX = /^(?:\x1b\]133;[ABC](?:\x07|\x1b\\))+/;
+ function intersect(a, b) {
+     const x = Math.max(a.x, b.x);
+@@ -164,6 +164,8 @@ function replaceScrollbarCell(line, column, totalWidth, replacement, preserveTar
+     const end = graphemeRange?.end ?? column + 1;
+     const before = sliceByColumn(line, 0, start, true);
+     const target = sliceByColumn(line, start, end - start, true);
++    if (preserveTargetBackground && stripTerminalSequences(target).trim())
++        return line;
+     const after = sliceByColumn(line, end, Math.max(0, totalWidth - end), true);
+     let targetPrefix = "";
+     let targetIndex = 0;
+diff --git a/dist/tui-alt-screen.d.ts b/dist/tui-alt-screen.d.ts
+index e1f117f6d6b731aa0f29ddeca084c34172484c3d..9057651cef2a703a0175656dcea4b1159d03735a 100644
+--- a/dist/tui-alt-screen.d.ts
++++ b/dist/tui-alt-screen.d.ts
+@@ -19,7 +19,9 @@ export interface TuiAltScreenOptions {
+      * Render a clickable jump-to-end label. It is centered on the last row of a follow-end
+      * primary scroll view while that view is scrolled away from its end.
+      */
+-    scrollToEndIndicator?: () => string;
++    scrollToEndIndicator?: (width: number) => string;
++    /** 为固定提问和回底按钮着色，保持文字的终端宽度。 */
++    scrollControlStyle?: (text: string, hovered: boolean) => string;
+     /** Open an OSC 8 hyperlink activated with a primary-button click. */
+     openUrl?: (url: string) => void;
+     /** Handle an unmodified secondary-button press for clipboard paste. Currently enabled on Windows only. */
+diff --git a/dist/tui-alt-screen.js b/dist/tui-alt-screen.js
+index 00161ec9766382c4abdfa85a080b2d76480d01bc..623ab1febbd74b11ef2548893df3a6aecf7d7ea4 100644
+--- a/dist/tui-alt-screen.js
++++ b/dist/tui-alt-screen.js
+@@ -70,6 +70,9 @@ export class TuiAltScreen extends TuiBase {
+     scrollbarDrag;
+     scrollbarHover;
+     scrollToEndIndicatorRect;
++    pinnedPromptRect;
++    scrollHover;
++    scrollPress;
+     activeSearch;
+     pressedUrl;
+     selectionDragged = false;
+@@ -106,6 +109,7 @@ export class TuiAltScreen extends TuiBase {
+         this.searchCurrentMatchStyle = options.searchCurrentMatchStyle ?? ((text) => `\x1b[1;7m${text}\x1b[22;27m`);
+         this.searchNavigationButtonStyle = options.searchNavigationButtonStyle ?? ((text) => text);
+         this.scrollToEndIndicator = options.scrollToEndIndicator;
++        this.scrollControlStyle = options.scrollControlStyle ?? (text => text);
+         this.openUrl = options.openUrl;
+         this.onRightClickPaste = options.onRightClickPaste;
+         this.copyOnSelect = options.copyOnSelect ?? true;
+@@ -300,6 +304,7 @@ export class TuiAltScreen extends TuiBase {
+         return { lines, evictedImageDeletion };
+     }
+     resetRenderState() {
++        this.scrollHover = this.scrollPress = undefined;
+         this.previousScreen = [];
+         this.previousScreenWidth = 0;
+         this.previousScreenHeight = 0;
+@@ -499,6 +504,11 @@ export class TuiAltScreen extends TuiBase {
+             const hadNonEmptyActiveSelection = hadActiveSelection && this.getSelectionBounds() !== undefined;
+             this.selectionPressActive = false;
+             this.stopSelectionAutoScroll();
++            this.scrollPress = undefined;
++            if (this.scrollHover !== undefined) {
++                this.scrollHover = undefined;
++                this.requestViewRender();
++            }
+             this.stopScrollbarHover();
+             if (this.activeSearch?.component.setHoveredNavigationDirection(undefined))
+                 this.requestRender();
+@@ -523,6 +533,8 @@ export class TuiAltScreen extends TuiBase {
+         const wheelEvent = this.parseWheelEvent(data);
+         if (wheelEvent) {
+             const lines = this.wheelScroll.next(wheelEvent.direction, performance.now());
++            if (lines === 0)
++                return { consume: true };
+             // SGR mouse button codes use bit 3 (value 8) for the Alt modifier.
+             const wheelDelta = wheelEvent.direction * ((wheelEvent.button & 8) !== 0 ? lines * ALT_WHEEL_SCROLL_MULTIPLIER : lines);
+             const event = this.createMouseEvent("wheel", wheelEvent.button, wheelEvent.x, wheelEvent.y, { wheelDelta });
+@@ -754,7 +766,7 @@ export class TuiAltScreen extends TuiBase {
+             return;
+         const overlay = this.dispatchMouseToOverlay(event);
+         if (!overlay.hit) {
+-            if (this.handleScrollToEndIndicatorMouseEvent(raw))
++            if (this.handleScrollToEndIndicatorMouseEvent(event))
+                 return;
+             const scrollbarHandled = this.handleScrollbarMouseEvent(raw);
+             if (!this.scrollbarDrag)
+@@ -859,12 +871,30 @@ export class TuiAltScreen extends TuiBase {
+         return true;
+     }
+     handleScrollToEndIndicatorMouseEvent(event) {
+-        const rect = this.scrollToEndIndicatorRect;
+-        if (!rect || event.release || (event.button & 32) !== 0 || (event.button & 3) !== 0)
+-            return false;
+-        if (event.y !== rect.row || event.x < rect.column || event.x >= rect.column + rect.width)
+-            return false;
+-        this.scrollToBottom();
++        const hit = [this.pinnedPromptRect, this.scrollToEndIndicatorRect].find(rect =>
++            rect && event.y === rect.row && event.x >= rect.column && event.x < rect.column + rect.width);
++        const target = hit?.target;
++        if (target !== this.scrollHover) {
++            this.scrollHover = target;
++            this.requestViewRender();
++        }
++        if (event.type === "press" && event.button === "left" && hit) {
++            this.resetTextSelection();
++            this.scrollPress = target;
++            this.requestViewRender();
++            return true;
++        }
++        if (event.type !== "release" || this.scrollPress === undefined)
++            return this.scrollPress !== undefined || (event.type === "move" && !!hit);
++        const pressed = this.scrollPress;
++        this.scrollPress = undefined;
++        if (pressed === target) {
++            this.scrollHover = undefined;
++            if (target === "end")
++                this.scrollToBottom();
++            else
++                this.getPrimaryScrollView().scrollTo(target);
++        }
+         return true;
+     }
+     getScrollbarTargetAt(x, y, includeHiddenAuto = false) {
+@@ -1151,13 +1181,13 @@ export class TuiAltScreen extends TuiBase {
+                     const render = this.applyMouseDispatchResult(clickEvent, result);
+                     this.clearTextSelection();
+                     if (render)
+-                        this.requestRender();
++                        this.requestImmediateRender();
+                     return;
+                 }
+             }
+             if (this.copyOnSelect)
+                 void this.copySelectionToClipboard();
+-            this.requestRender();
++            this.requestViewRender();
+             return;
+         }
+         if ((event.button & 32) !== 0) {
+@@ -1168,7 +1198,7 @@ export class TuiAltScreen extends TuiBase {
+             this.pressedUrl = undefined;
+             this.updateSelectionFocus(point);
+             this.updateSelectionAutoScroll(event);
+-            this.requestRender();
++            this.requestViewRender();
+             return;
+         }
+         this.stopSelectionAutoScroll();
+@@ -1188,7 +1218,7 @@ export class TuiAltScreen extends TuiBase {
+         this.pressedUrl = range
+             ? undefined
+             : getOsc8LinkAtColumn(this.previousScreen[Math.max(0, Math.min(this.terminal.rows - 1, event.y))] ?? "", Math.max(0, Math.min(this.terminal.columns - 1, event.x)));
+-        this.requestRender();
++        this.requestViewRender();
+     }
+     getSelectionBounds() {
+         if (!this.selectionAnchor || !this.selectionFocus)
+@@ -1255,11 +1285,12 @@ export class TuiAltScreen extends TuiBase {
+         if (this.copySelection) {
+             const result = await this.copySelection(text);
+             const ok = result === true;
+-            this.flash(ok ? "Copied!" : typeof result === "string" ? result : "Copy failed", ok ? undefined : COPY_ERROR_FLASH_DURATION_MS);
++            if (!ok)
++                this.flash(typeof result === "string" ? result : "复制失败", COPY_ERROR_FLASH_DURATION_MS);
+             return ok;
+         }
+         this.terminal.write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
+-        this.flash("Copied!");
++        this.flash("已请求终端复制");
+         return true;
+     }
+     applySearchTextHighlight(text, current) {
+@@ -1348,7 +1379,8 @@ export class TuiAltScreen extends TuiBase {
+         return result;
+     }
+     applySelectionHighlight(text) {
+-        let result = "\x1b[7m";
++        const selection = process.env.NO_COLOR ? "\x1b[7m" : "\x1b[48;2;38;79;120m";
++        let result = selection;
+         let index = 0;
+         while (index < text.length) {
+             const ansi = extractAnsiCode(text, index);
+@@ -1359,10 +1391,10 @@ export class TuiAltScreen extends TuiBase {
+             }
+             result += ansi.code;
+             if (ansi.code.endsWith("m"))
+-                result += "\x1b[7m";
++                result += selection;
+             index += ansi.length;
+         }
+-        return `${result}\x1b[27m`;
++        return result + (process.env.NO_COLOR ? "\x1b[27m" : "\x1b[49m");
+     }
+     applySelection(screen, layout = this.currentLayout) {
+         const selection = this.getSelectionBounds();
+@@ -1419,18 +1451,23 @@ export class TuiAltScreen extends TuiBase {
+     }
+     compositeScrollToEndIndicator(screen, layout, width) {
+         this.scrollToEndIndicatorRect = undefined;
++        this.pinnedPromptRect = undefined;
+         const scrollView = layout.primaryScrollView ?? this.implicitScrollView;
+-        if (!this.scrollToEndIndicator || !scrollView.followEnd || scrollView.isFollowingEnd)
++        if (!this.scrollToEndIndicator || !scrollView.followEnd || scrollView.isFollowingEnd) {
++            this.scrollHover = this.scrollPress = undefined;
+             return screen;
++        }
+         const box = getScrollViewBox(layout, scrollView);
+         const clip = box?.clip;
+         if (!clip || clip.width <= 0 || clip.height <= 0)
+             return screen;
++        if (scrollView.scrollTop + clip.height >= box.scrollContentLines.length)
++            return screen;
+         const row = clip.y + clip.height - 1;
+         if (row >= screen.length || isImageLine(screen[row] ?? ""))
+             return screen;
+         const scrollbarColumn = box ? getScrollbarGeometry(box)?.column : undefined;
+-        const label = truncateToWidth(this.scrollToEndIndicator(), clip.width, "");
++        const label = truncateToWidth(this.scrollToEndIndicator(clip.width), clip.width, "");
+         const labelWidth = visibleWidth(label);
+         const column = clip.x + Math.floor((clip.width - labelWidth) / 2);
+         const rightEdge = scrollbarColumn ?? clip.x + clip.width;
+@@ -1440,8 +1477,21 @@ export class TuiAltScreen extends TuiBase {
+         if (textWidth === 0)
+             return screen;
+         const result = [...screen];
+-        result[row] = compositeTuiLine(result[row] ?? "", text, column, textWidth, width);
+-        this.scrollToEndIndicatorRect = { row, column, width: textWidth };
++        const lines = box.scrollContentLines;
++        if (lines && clip.height > 2 && !OSC133_PROMPT_START.test(lines[scrollView.scrollTop] ?? "")) {
++            for (let target = scrollView.scrollTop - 1; target >= 0; target--) {
++                if (!OSC133_PROMPT_START.test(lines[target]))
++                    continue;
++                const prompt = lines[target].replace(OSC133_ZONE_PREFIX, "");
++                const pinned = this.scrollControlStyle(prompt, this.scrollHover === target);
++                result[clip.y] = compositeTuiLine(result[clip.y] ?? "", pinned, clip.x, clip.width, width);
++                this.pinnedPromptRect = { row: clip.y, column: clip.x, width: clip.width, target };
++                break;
++            }
++        }
++        const button = this.scrollControlStyle(text, this.scrollHover === "end");
++        result[row] = compositeTuiLine(result[row] ?? "", button, column, textWidth, width);
++        this.scrollToEndIndicatorRect = { row, column, width: textWidth, target: "end" };
+         return result;
+     }
+     compositeFlashes(screen, width, height) {
+@@ -1460,6 +1510,34 @@ export class TuiAltScreen extends TuiBase {
+         }
+         return result;
+     }
++    // 同一全宽视口内只移动已有行。比较移动后的实际文字，补画新露出的行和固定提示。
++    scrollRegion(next, screen, changed) {
++        const view = next.primaryScrollView;
++        if (!view || view !== this.currentLayout?.primaryScrollView)
++            return "";
++        const before = getScrollViewBox(this.currentLayout, view);
++        const after = getScrollViewBox(next, view);
++        if (!before || !after || before.clip.width !== next.width || after.clip.width !== next.width ||
++            before.clip.y !== after.clip.y || before.clip.height !== after.clip.height)
++            return "";
++        const delta = before.children[0].rect.y - after.children[0].rect.y;
++        if (!delta || Math.abs(delta) >= after.clip.height || screen.some(isImageLine) || this.previousScreen.some(isImageLine))
++            return "";
++        const top = after.clip.y + (this.pinnedPromptRect ? 1 : 0);
++        const end = after.clip.y + after.clip.height;
++        const moved = [];
++        let saved = 0;
++        for (let row = top; row < end; row++) {
++            const source = row + delta;
++            const redraw = source < top || source >= end || screen[row] !== this.previousScreen[source];
++            moved.push(redraw);
++            saved += Number(changed[row]) - Number(redraw);
++        }
++        if (saved <= 0)
++            return "";
++        changed.splice(top, moved.length, ...moved);
++        return "\x1b[" + (top + 1) + ";" + end + "r\x1b[" + Math.abs(delta) + (delta > 0 ? "S" : "T") + "\x1b[r";
++    }
+     doRender() {
+         if (this.stopped || !this.altScreenActive)
+             return;
+@@ -1528,6 +1606,8 @@ export class TuiAltScreen extends TuiBase {
+             else if (this.imageProtocol === "kitty")
+                 buffer += deleteAllKittyPlacements();
+         }
++        if (!redrawImages)
++            buffer += this.scrollRegion(nextLayout, screen, changedRows);
+         buffer += preparedKittyScreen.evictedImageDeletion;
+         // Some terminals store Kitty images in the cells they cover (WezTerm, xterm.js's image addon in Orca),
+         // so clearing or writing a covered row erases that part of the image. Draw placements after every clear
+@@ -1557,7 +1637,7 @@ export class TuiAltScreen extends TuiBase {
+         }
+         else {
+             for (let row = 0; row < height; row++) {
+-                if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row])
++                if (!redrawImages && !changedRows[row])
+                     continue;
+                 buffer += `\x1b[${row + 1};1H\x1b[2K${preparedKittyScreen.lines[row] ?? ""}`;
+             }
+diff --git a/dist/tui.js b/dist/tui.js
+index 6b090d3a5f8ea93f9910e3f966b7edd46098d1dc..e8c198ff65729ffe7e9776944b4fcb6c539f2056 100644
+--- a/dist/tui.js
++++ b/dist/tui.js
+@@ -787,7 +787,8 @@ export class TuiBase extends Container {
+             return;
+         }
+         const elapsed = performance.now() - this.lastRenderAt;
+-        const delay = Math.max(0, TuiBase.MIN_RENDER_INTERVAL_MS - elapsed);
++        const interval = this.contentChanged ? TuiBase.MIN_RENDER_INTERVAL_MS : 8;
++        const delay = Math.max(0, interval - elapsed);
+         this.renderTimer = setTimeout(() => {
+             this.renderTimer = undefined;
+             if (this.stopped || !this.renderRequested) {
+diff --git a/dist/wheel-scroll.d.ts b/dist/wheel-scroll.d.ts
+index dba3e38eddf2df063af53b3f550b1ed3fb7adbe9..87f113dcbd6f55ef68effae29f1c34e15d0508e5 100644
+--- a/dist/wheel-scroll.d.ts
++++ b/dist/wheel-scroll.d.ts
+@@ -16,7 +16,7 @@ export declare class WheelScrollAccelerator {
+     private carry;
+     constructor(lines?: WheelScrollLines, accelerate?: boolean);
+     setLines(lines: WheelScrollLines): void;
+-    /** Return the positive line count for a wheel event in `direction` at time `now` (milliseconds). */
++    /** 返回本次滚动的整行数，累计不足一行时为 0。 */
+     next(direction: -1 | 1, now: number): number;
+     private reset;
+ }
+diff --git a/dist/wheel-scroll.js b/dist/wheel-scroll.js
+index dc597ea242735643acdd5e2703000f18fd1cd4b4..5054ac315b3d188186e53c4d04306d70e75b7c6c 100644
+--- a/dist/wheel-scroll.js
++++ b/dist/wheel-scroll.js
+@@ -42,8 +42,18 @@ export class WheelScrollAccelerator {
+     }
+     /** Return the positive line count for a wheel event in `direction` at time `now` (milliseconds). */
+     next(direction, now) {
+-        if (this.lines !== "auto")
+-            return Number.isFinite(this.lines) ? Math.max(1, Math.floor(this.lines)) : 1;
++        if (this.lines !== "auto") {
++            if (!Number.isFinite(this.lines) || this.lines <= 0)
++                return 1;
++            // 小于一行的速度累积到整行，换方向时清空余量。
++            if (this.lastDirection !== direction)
++                this.carry = 0;
++            this.lastDirection = direction;
++            this.carry += this.lines;
++            const steps = Math.floor(this.carry);
++            this.carry -= steps;
++            return steps;
++        }
+         if (!this.accelerate)
+             return 1;
+         const gap = now - this.lastTime;

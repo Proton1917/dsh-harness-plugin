@@ -69,3 +69,6 @@ allowBuilds:
   koffi: true
   node-pty: true
   protobufjs: true
+
+patchedDependencies:
+  '@earendil-works/pi-tui@1.10.0': packages/tui/patches/@earendil-works__pi-tui@1.10.0.patch
