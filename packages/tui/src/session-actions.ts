@@ -77,6 +77,7 @@ export class SideAnswer {
   async open(ctx: Context, agent: Agent, dialogs: Dialogs, command: string, signal: AbortSignal) {
     const controller = new AbortController()
     const control = AbortSignal.any([signal, controller.signal])
+    const view = markdown('', this.redraw)
     let fork = false
     const dialog = dialogs.open({
       title: plain(command), items: [],
@@ -84,7 +85,7 @@ export class SideAnswer {
         if (this.error) return ['', bad(plain(this.error))]
         if (this.result?.kind === 'error') return ['', bad(plain(this.result.text))]
         const text = this.result?.text ?? this.draft
-        return ['', ...(text ? markdown(text).render(width) : [muted('  ✻ 正在回答…')])]
+        return ['', ...(text ? view.render(width, text) : [muted('  ✻ 正在回答…')])]
       },
       footer: () => this.feedback || (this.result?.kind === 'success' ? 'c 复制 · f 创建分支 · Esc 关闭' : 'Esc 关闭'),
       action: key => {

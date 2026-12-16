@@ -111,8 +111,9 @@ async function colorCode(code: string, language: string, day: boolean) {
   }).join(''))
 }
 
-export function markdown(text: string, changed?: () => void) {
+export function markdown(text = '', changed?: () => void) {
   const colors = new Map<string, string[]>()
+  const used = new Set<string>()
   let revision = styleRevision
   const view = new Markdown(plain(text), 0, 0, {
     ...theme,
@@ -120,13 +121,14 @@ export function markdown(text: string, changed?: () => void) {
       if (!changed || !language || !syntax || ansi || process.env.NO_COLOR) return code.split('\n')
       const name = language.split(/\s/u, 1)[0]!.toLowerCase()
       const key = name + '\0' + code
+      used.add(key)
       const cached = colors.get(key)
       if (cached) return cached
       const rows = code.split('\n')
       colors.set(key, rows)
       const requested = revision
       void colorCode(code, name, light).then(lines => {
-        if (!lines || requested !== revision) return
+        if (!lines || requested !== revision || colors.get(key) !== rows) return
         colors.set(key, lines)
         view.invalidate()
         changed()
@@ -135,13 +137,22 @@ export function markdown(text: string, changed?: () => void) {
     },
   })
   return {
-    render(width: number) {
+    render(width: number, source = text) {
+      const updated = source !== text
+      if (updated) {
+        text = source
+        view.setText(plain(source))
+        used.clear()
+      }
       if (revision !== styleRevision) {
         colors.clear()
         revision = styleRevision
         view.invalidate()
       }
-      return view.render(width)
+      const rows = view.render(width)
+      // 流式代码块每次增长都会产生新的高亮请求，释放已被替代的片段。
+      if (updated) for (const key of colors.keys()) if (!used.has(key)) colors.delete(key)
+      return rows
     },
   }
 }

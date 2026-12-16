@@ -19,6 +19,13 @@ const outputPreview = 4
 const shellPreview = 3
 const diffPreview = 12
 
+function responseRows(rows: readonly string[]): string[] {
+  // 隐藏代码围栏后，将圆点与第一行正文排在同一行。
+  const start = rows.findIndex(row => row.trim())
+  const end = rows.findLastIndex(row => row.trim())
+  return rows.slice(start, end + 1).map((s, i) => (i ? '  ' : white('⏺ ')) + s)
+}
+
 // 按当前列宽保留各视图的排版。输入、滚动、状态动画都不重新折行和填充历史输出。
 function cachedBlock(render: Block): Block {
   let columns = -1
@@ -297,6 +304,7 @@ export class Transcript {
   private readonly pendingJobs = new Map<string, number>()
   readonly activity = new Activity()
   private liveText = ''
+  private liveView: ReturnType<typeof markdown> | undefined
   private reasoning = ''
   private previousEnd: SessionSeq | undefined
   private firstPrompt = true
@@ -478,21 +486,23 @@ export class Transcript {
       this.history = undefined
       this.redraw?.()
     }))
-    const render: Block = width => {
-      const rows = rendered.render(Math.max(1, width - 2))
-      // 隐藏代码围栏后，将圆点与第一行正文排在同一行。
-      const start = rows.findIndex(row => row.trim())
-      const end = rows.findLastIndex(row => row.trim())
-      return rows.slice(start, end + 1).map((s, i) => (i ? '  ' : white('⏺ ')) + s)
-    }
+    const render: Block = width => responseRows(rendered.render(Math.max(1, width - 2)))
     this.add(render)
+  }
+
+  private clearStream(): void {
+    this.liveText = this.reasoning = ''
+    this.liveView = undefined
+  }
+
+  activityLine(width: number, effort: string | undefined): string {
+    return this.activity.line(width, effort, this.tools.size ? 'tool' : this.liveText ? 'writing' : 'waiting')
   }
 
   stream(frame: AssistantStreamFrame): void {
     this.activity.stream(frame)
     if (frame.type === 'start') {
-      this.liveText = ''
-      this.reasoning = ''
+      this.clearStream()
     } else if (frame.type === 'chunk') {
       if (frame.chunk.type === 'text-delta') this.liveText += frame.chunk.text
       if (frame.chunk.type === 'reasoning-delta') this.reasoning += frame.chunk.text
@@ -561,7 +571,7 @@ export class Transcript {
         if (event.data.sourceCommandId) this.sideCommands.add(event.data.sourceCommandId)
         break
       case 'assistant/message': {
-        this.reasoning = this.liveText = ''
+        this.clearStream()
         if (event.surfaceOp !== 'append') break
         const usage = event.data.usage
         let duration = this.activity.commit(event.data)
@@ -650,7 +660,7 @@ export class Transcript {
       case 'turn/end': {
         this.finishGroup()
         this.previousEnd = event.seq
-        this.reasoning = this.liveText = ''
+        this.clearStream()
         const reason = event.data.reason
         if (reason.kind === 'aborted' || reason.kind === 'interrupted') this.note('已中断 · 可以继续输入')
         else if (reason.kind === 'error') this.note(reason.error.message, true)
@@ -749,7 +759,10 @@ export class Transcript {
     const lines = history.slice()
     this.starts[this.blocks.length] = lines.length
     if (showReasoning) lines.push(...wrap(plain(this.reasoning), width - 2).map(s => muted('  ' + s)), '')
-    if (this.liveText) lines.push(...wrap(plain(this.liveText), width - 2).map((s, i) => (i ? '  ' : '⏺ ') + s), '')
+    if (this.liveText) {
+      const view = this.liveView ??= markdown('', this.redraw)
+      lines.push(...responseRows(view.render(Math.max(1, width - 2), this.liveText)), '')
+    }
     this.lastRows = lines
     return lines
   }

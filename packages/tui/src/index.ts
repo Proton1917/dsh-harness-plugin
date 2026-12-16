@@ -1868,7 +1868,7 @@ class TerminalApp implements Component {
           || (c.entry.kind === 'child' && c.entry.label) || '运行中'), width)))
     }
     if (this.current.summary.compacting !== undefined) editor.unshift(compactionLine(this.current.summary.compacting, width), '')
-    else if (this.agent.status === 'running') editor.unshift(this.transcript.activity.line(width, state.effort), '')
+    else if (this.agent.status === 'running') editor.unshift(this.transcript.activityLine(width, state.effort), '')
     if (this.current.queue.foreground) {
       const { command, started, tail, omitted, lossy } = this.current.queue.foreground
       const elapsed = elapsedLabel(Date.now() - started)

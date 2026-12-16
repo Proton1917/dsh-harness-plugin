@@ -1,6 +1,7 @@
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { estimateContent } from '@deepseek-ai/dsh-token-meter/estimate'
+import { visibleWidth } from '@earendil-works/pi-tui'
 import { brand, fit, muted, pulseBlue, selected } from './style.ts'
 
 const tokensFormat = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
@@ -13,7 +14,7 @@ export function tokenLabel(count: number): string {
   return '↓ ' + compactCount(count) + ' tokens'
 }
 
-// 展开和收拢各有一次停顿，图案与文字亮度使用同一时钟。
+// 星号的展开和收拢各有一次停顿，文字按当前阶段独立移动。
 const phases = [
   [0, '·'], [350, '✢'], [500, '✳'], [650, '✶'], [800, '✻'], [950, '✽'],
   [1350, '✻'], [1500, '✶'], [1650, '✳'], [1800, '✢'], [1950, '·'],
@@ -24,21 +25,32 @@ export function elapsedLabel(ms: number): string {
   return (seconds >= 60 ? Math.floor(seconds / 60) + 'm ' : '') + seconds % 60 + 's'
 }
 
-function spinner(ms: number, label: string): string {
+type Phase = 'waiting' | 'writing' | 'tool'
+
+function spinner(ms: number, label: string, phase: Phase): string {
+  if (!motion) return brand('✻ ' + label)
   const time = ms % 2000
   const glyph = phases.findLast(([at]) => time >= at)![1]
-  const glow = (1 + Math.sin(Math.PI * time / 1000)) / 2
-  const bright = pulseBlue(glow)
-  const left = label.length - Math.floor(time / 180)
-  const text = [...label].map((letter, index) =>
-    index >= left - 1 && index <= left + 1 ? selected(letter) : bright(letter)).join('')
-  return brand(glyph + ' ') + text
+  const prefix = brand(glyph + ' ')
+  if (phase === 'tool') return prefix + pulseBlue((1 + Math.sin(Math.PI * time / 1000)) / 2)(label)
+  const width = visibleWidth(label)
+  const writing = phase === 'writing'
+  const step = Math.floor(ms / (writing ? 50 : 200)) % (width + 20)
+  const center = writing ? step : width - 1 - step
+  let column = 0
+  let text = ''
+  for (const letter of label) {
+    const end = column + visibleWidth(letter)
+    text += column <= center + 1 && end > center - 1 ? selected(letter) : brand(letter)
+    column = end
+  }
+  return prefix + text
 }
 
 export function compactionLine(started: number, width: number): string {
   const ms = Date.now() - started
   const text = '正在压缩对话…'
-  return fit((motion ? spinner(ms, text) : brand('✻ ' + text)) + muted(' (' + elapsedLabel(ms) + ')'), width)
+  return fit(spinner(ms, text, 'writing') + muted(' (' + elapsedLabel(ms) + ')'), width)
 }
 
 export function pendingDot(started: number): string {
@@ -113,7 +125,7 @@ export class Activity {
     return thinkingMs
   }
 
-  line(width: number, effort: string | undefined): string {
+  line(width: number, effort: string | undefined, phase: Phase): string {
     const ms = this.elapsed(Date.now())
     const partial = this.activeUsage ?? (this.output ? estimateContent([{ type: 'text', text: this.output }]) : 0)
     const tokens = this.settled + partial
@@ -122,7 +134,7 @@ export class Activity {
     if (tokens) facts.push(tokenLabel(tokens))
     if (this.thinking) facts.push(effort ? '思考中 · ' + effort : '思考中')
     else if (this.thoughtMs >= 1000) facts.push('思考用时 ' + elapsedLabel(this.thoughtMs))
-    const status = motion ? spinner(ms, '正在处理…') : brand('✻ 正在处理…')
+    const status = spinner(ms, '正在处理…', phase)
     return fit(status + (facts.length ? muted(' (' + facts.join(' · ') + ')') : ''), width)
   }
 }

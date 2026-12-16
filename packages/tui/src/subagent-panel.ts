@@ -112,7 +112,7 @@ export class SubagentPanel {
       timing, transcript.usage && compactCount(transcript.usage) + ' tokens'].filter(Boolean).join(' · ')
     const rows = [accent('  ' + status)]
     if (summary.compacting !== undefined) rows.unshift(compactionLine(summary.compacting, width))
-    else if (busy) rows.unshift(transcript.activity.line(width, this.model.reasoningEffort))
+    else if (busy) rows.unshift(transcript.activityLine(width, this.model.reasoningEffort))
     const inbox = this.ctx.agents.get(child.entry.id)?.inbox
     if (inbox) {
       const pending = [
