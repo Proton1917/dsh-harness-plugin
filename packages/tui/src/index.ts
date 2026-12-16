@@ -37,7 +37,7 @@ import { ChatTerminal, copyReply, editFile, openEditor, readImage } from './term
 import { addDirectory, chooseInstructions, permissions } from './workspace-menu.ts'
 import { modeAlias, modeChoice, selectMode } from './mode-menu.ts'
 import { presetName, presetSetup } from './presets.ts'
-import { accent, bad, barColors, expandedBackground, fit, good, header, line, modelTag, muted, pad, plain, prompt, selectTheme, white, wrap } from './style.ts'
+import { accent, bad, barColors, bold, expandedBackground, fit, good, header, line, modelTag, muted, pad, plain, prompt, selectTheme, white, wrap } from './style.ts'
 import { TranscriptSearch } from './transcript-search.ts'
 import { rewindCommand } from './summarize.ts'
 import { copyResponse, exportSession, sideQuestion, SideAnswer, terminalHistoryStats, usageRows } from './session-actions.ts'
@@ -51,6 +51,7 @@ import { SubagentPanel, childDescription } from './subagent-panel.ts'
 import { pluginMenu } from './plugin-menu.ts'
 import { Workflows } from './workflows.ts'
 import { fastMode, fastProvider, registerFast, type FastRoute } from './fast.ts'
+import { Quotas } from './quota.ts'
 import { initSkill } from './init.ts'
 import { label as keyLabel, pressed, Shortcuts } from './keybindings.ts'
 import { TranscriptViewport, type Transcript, type TurnPoint } from './transcript.ts'
@@ -70,7 +71,7 @@ export const inject = [
   'shell', 'sandboxPolicy', 'permissionPresets', 'agentPresets', 'approval', 'userQuestions',
   'attachments', 'jobs', 'skills', 'sessionTitle', 'subagents', 'tokenMeter',
   'storageDomain', 'workingDirectory', 'sessionProjections',
-  'credentials', 'piAiProviders',
+  'credentials', 'piAiProviders', 'deepseekAuth', 'deepseekAccount',
 ]
 
 const localCommands: Choice[] = [
@@ -244,9 +245,12 @@ class TerminalApp implements Component {
   private sideAnswer: SideAnswer | undefined
   private active = false
   private disposed = false
+  private readonly quotas: Quotas
 
   constructor(private readonly ctx: Context, private readonly requestExit: () => void,
-    private readonly fast: FastRoute) {}
+    private readonly fast: FastRoute) {
+    this.quotas = new Quotas(ctx, this.lifetime.signal, () => this.redraw())
+  }
 
   private get agent(): Agent {
     return this.handle!.agent
@@ -555,7 +559,7 @@ class TerminalApp implements Component {
     this.board = undefined
     this.child = child
     if (child && !this.panels.has(child)) {
-      this.panels.set(child, new SubagentPanel(this.ctx, this.ui, next.children, child, this.lifetime.signal))
+      this.panels.set(child, new SubagentPanel(this.ctx, this.ui, next.children, child, this.quotas, this.lifetime.signal))
     }
     this.pressure = undefined
     this.transcript.configure(this.display.global.get(), this.focusMode)
@@ -894,17 +898,18 @@ class TerminalApp implements Component {
     const effort = current.reasoningEffort ?? info?.reasoning?.defaultEffort
     const { used, capacity } = this.usage()
     const remaining = capacity && used
-      ? ' | ctx ' + Math.max(0, Math.floor(100 - used * 100 / capacity)) + '%' : ''
+      ? 'ctx ' + Math.max(0, Math.floor(100 - used * 100 / capacity)) + '%' : ''
     const model = current.provider === fastProvider
-      ? accent('↯ Fast') + ' · ' + plain(this.fast.provider + ' · ' + current.model.split('/').at(-1) + remaining)
-      : plain(modelTag(current) + remaining)
+      ? accent('↯ Fast') + ' · ' + plain(this.fast.provider + ' · ' + current.model.split('/').at(-1))
+      : plain(modelTag(current))
     const preset = this.ctx.permissionPresets.current(this.agent.session)
     const plan = this.planning?.get(this.agent)
     const permission = (plan?.pending ?? plan?.active) ? accent('⏸ 计划模式') :
       preset === 'workspace-write' ? good('⏵ 工作区写入') : preset === 'read-only' ? accent('⏸ 只读') :
       preset === 'danger-full-access' ? bad('⚠ 完全访问') : plain(preset)
     const mode = accent(presetName(this.currentMode)) + muted(' /mode') + ' · ' + permission
-    return { model, mode, effort, busy: this.agent.status === 'running' || !!this.current.queue.foreground || !!this.operation }
+    return { model, remaining, mode, effort, quota: this.quotas.get(current),
+      busy: this.agent.status === 'running' || !!this.current.queue.foreground || !!this.operation }
   }
 
   private commands(query = ''): Choice[] {
@@ -1115,9 +1120,10 @@ class TerminalApp implements Component {
         return rows
       }
     }
+    const sessionUsage = loadRows('用量', async () => (await usage()).usage)
     const pages = {
       status: () => {
-        const { model, mode, effort } = this.status()
+        const { model, remaining, mode, effort, quota } = this.status()
         const { session } = this.agent
         const { provider } = this.agent.model.current()!
         const title = this.ctx.sessionTitle.get(session)
@@ -1127,13 +1133,17 @@ class TerminalApp implements Component {
           '会话 ID     ' + session.id,
           '工作目录    ' + plain(this.cwd),
           '',
-          '模型        ' + model,
+          '模型        ' + model + (remaining ? ' | ' + remaining : ''),
           '提供方      ' + plain(provider === fastProvider ? this.fast.provider : provider),
+          ...(quota ? ['额度        ' + quota.summary] : []),
           '推理强度    ' + plain(effort ?? '由模型决定'),
           '模式与权限  ' + mode,
         ]
       },
-      usage: loadRows('用量', async () => (await usage()).usage),
+      usage: () => {
+        const quota = this.quotas.get(this.agent.model.current()!)
+        return quota ? [bold('账户额度'), ...quota.details, '', ...sessionUsage()] : sessionUsage()
+      },
       stats: loadRows('统计', async () => {
         const { counts } = await usage()
         return [...counts, '', ...await terminalHistoryStats(this.ctx, this.projects, active)]
@@ -1172,7 +1182,7 @@ class TerminalApp implements Component {
 
   private async models(target?: string): Promise<void> {
     const owner = this.agent
-    const result = await chooseModel(this.ctx, owner, this.dialogs, target)
+    const result = await chooseModel(this.ctx, owner, this.dialogs, this.quotas, target)
     if (this.disposed || owner !== this.agent) return
     this.updateModel()
     await this.command('/model', result)

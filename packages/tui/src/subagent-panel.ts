@@ -6,6 +6,7 @@ import { compactCount, compactionLine, elapsedLabel } from './activity.ts'
 import { canMessage, childName, childRunning, childStatus, type Child, type Children } from './agent-sessions.ts'
 import { label as keyLabel, pressed, submits } from './keybindings.ts'
 import { pickModel } from './pickers.ts'
+import type { Quotas } from './quota.ts'
 import { accent, bad, fit, line, modelTag, muted, plain } from './style.ts'
 import { imagePrefix, promptParts, type ClipboardImage } from './prompt.ts'
 import { PromptEditor } from './prompt-editor.ts'
@@ -27,7 +28,7 @@ export class SubagentPanel {
   private top = 0
 
   constructor(private readonly ctx: Context, private readonly ui: TUI,
-    readonly children: Children, readonly child: Child, private readonly signal: AbortSignal) {
+    readonly children: Children, readonly child: Child, private readonly quotas: Quotas, private readonly signal: AbortSignal) {
     this.editor = new PromptEditor(ui)
   }
 
@@ -37,7 +38,7 @@ export class SubagentPanel {
 
   private async choose(target = ''): Promise<void> {
     const child = this.child
-    const choice = await pickModel(this.ctx, this.model, child.dialogs, target, childName(child))
+    const choice = await pickModel(this.ctx, this.model, child.dialogs, this.quotas, target, childName(child))
     if (!choice || this.signal.aborted) return
     const { selected } = await this.ctx.subagents.selectModelByUser({
       childSessionId: child.entry.id, ...choice.selection,
@@ -107,7 +108,7 @@ export class SubagentPanel {
     const busy = childRunning(child)
     const name = '@' + childName(child)
     const timing = !summary.started || busy ? '' : elapsedLabel(summary.updated - summary.started)
-    const status = [name, childStatus(child), modelTag(this.model), this.model.reasoningEffort,
+    const status = [name, childStatus(child), modelTag(this.model), this.quotas.get(this.model)?.summary, this.model.reasoningEffort,
       timing, transcript.usage && compactCount(transcript.usage) + ' tokens'].filter(Boolean).join(' · ')
     const rows = [accent('  ' + status)]
     if (summary.compacting !== undefined) rows.unshift(compactionLine(summary.compacting, width))

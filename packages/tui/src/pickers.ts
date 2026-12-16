@@ -9,6 +9,7 @@ import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
 import type { AskUserQuestionAnswer, AskUserQuestionRequestEvent } from '@deepseek-ai/dsh-user-questions/types'
 import type { Choice, Dialogs } from './dialog.ts'
 import { fastProvider } from './fast.ts'
+import type { Quotas } from './quota.ts'
 import { label as keyLabel, pressed } from './keybindings.ts'
 import { accent, modelTag, muted, plain, shortcutRows } from './style.ts'
 import { Transcript, type TurnPoint } from './transcript.ts'
@@ -188,16 +189,16 @@ export async function availableModels(ctx: Context, current: ModelSelection): Pr
   return resolved
 }
 
-export async function chooseModel(ctx: Context, agent: Agent, dialogs: Dialogs, target = ''): Promise<string> {
+export async function chooseModel(ctx: Context, agent: Agent, dialogs: Dialogs, quotas: Quotas, target = ''): Promise<string> {
   const current = agent.model.current()!
-  const picked = await pickModel(ctx, current, dialogs, target)
+  const picked = await pickModel(ctx, current, dialogs, quotas, target)
   if (!picked) return '保留当前模型 ' + modelTag(current)
   if (!picked.sessionOnly) await ctx.agentDefaultModel.saveSelection(picked.selection)
   agent.model.select(picked.selection)
   return picked.label + (picked.sessionOnly ? ' · 本次会话' : ' · 已设为终端默认模型')
 }
 
-export async function pickModel(ctx: Context, current: ModelSelection, dialogs: Dialogs, target: string, child?: string) {
+export async function pickModel(ctx: Context, current: ModelSelection, dialogs: Dialogs, quotas: Quotas, target: string, child?: string) {
   const models = await availableModels(ctx, current)
   const same = (m: LlmModelInfo) => m.id === current.model && m.provider === current.provider
   const positions = models.map(m => {
@@ -229,7 +230,9 @@ export async function pickModel(ctx: Context, current: ModelSelection, dialogs: 
         if (!level) return []
         const icon = ['○', '◔', '◐', '●'][Math.min(3, positions[i]! + 1)]
         const hint = models[i]?.reasoning?.defaultEffort === level.id ? '（默认）' : ''
-        return ['', accent(icon + ' ' + level.name + hint) + muted('  ←/→ 调整推理强度')]
+        const quota = quotas.get(models[i]!)
+        return ['', accent(icon + ' ' + level.name + hint) + muted('  ←/→ 调整推理强度'),
+          ...(quota ? [muted(quota.summary + ' · /usage 详情')] : [])]
       },
       footer: (i, searching) => child ? '↑/↓ 选择 · / 搜索 · Enter 确认 · Esc 返回' : searching
         ? '↑/↓ 选择 · Ctrl+S 本次使用 · Enter 确认 · Esc 返回列表'

@@ -91,6 +91,8 @@ export interface ComposerActions {
 
 interface Status {
   model: string
+  remaining: string
+  quota: { summary: string; extra: string } | undefined
   agentsHint?: string
   title?: string | undefined
   mode: string
@@ -679,8 +681,20 @@ export class Composer {
       (width >= 50 && cycle && state.tips ? ' · ' + cycle + ' 切换' : '') + (width >= 58 && state.tips && !this.suggestions ? ' · ? 快捷键' : '')
     const mode = this.vim?.mode
     const exiting = Date.now() < this.exitTime
+    const quota = state.quota?.summary ?? ''
+    const room = width - 2 - (quota ? visibleWidth(quota) + 3 : 0)
+    const context = state.remaining ? ' | ' + state.remaining : ''
+    const modelRoom = room - visibleWidth(context)
+    const model = modelRoom >= 4 ? fit(state.model, modelRoom) + context
+      : visibleWidth(state.remaining) <= room ? state.remaining : ''
+    let status = '  ' + [model, quota].filter(Boolean).join(' · ')
+    const extra = state.quota?.extra
+    const hint = state.agentsHint && this.empty && state.tips ? state.agentsHint : ''
+    for (const part of [extra, hint]) {
+      if (part && visibleWidth(status + ' · ' + part) <= width) status += ' · ' + part
+    }
     const footer = this.shortcuts && !exiting ? shortcutRows(width) : [
-      muted('  ' + state.model + (state.agentsHint && this.empty && state.tips ? ' · ' + state.agentsHint : '')),
+      muted(status),
       '  ' + (exiting ? accent('再按一次 ' + this.exitKey + ' 退出') : this.hint?.position === 'footer' ? accent(this.hint.text) : this.shell ? accent('! Shell 模式') :
         (mode ? accent('-- ' + mode + ' -- ') : '') + state.mode + muted(guide)),
     ]

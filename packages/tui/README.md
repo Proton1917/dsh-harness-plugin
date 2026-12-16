@@ -49,6 +49,10 @@ Fast mode 使用本机 Router 的 DSH 入口，配置见 [cordis.patch.yml](cord
 
 终端插件还提供两条可选线路。DSH 读取到对应凭据后，`/model` 会列出 OpenRouter 的 GPT-6.3 Astra（`OPENROUTER_API_KEY`）和本机 Router 的 Grok 4.7（`LOCAL_ROUTER_API_KEY`）。也可直接输入 `/model openai/gpt-6.3-astra` 或 `/model grok4.7`，仅切换本次会话。Grok 的实际转发目标由本机 Router 的 DSH 客户端配置决定。
 
+输入框下方显示当前线路的余额或剩余比例，`/model` 可预览选中项的额度，`/usage` 显示明细和更新时间。DeepSeek 官方 API 和登录账号分别读取各自的余额，合计已含赠送金额。Grok 显示订阅共享额度和本地时间的重置时刻。GPT 和 Fast mode 显示 `OPENROUTER_API_KEY` 对应的 OpenRouter 账户余额，OpenAI 自带密钥的赠送量与扣费另计。
+
+额度按需查询，同一终端内共用缓存。DeepSeek 和 OpenRouter 每分钟更新，Grok 按本机 Router 返回的缓存时间更新。Grok 查询使用 `~/.config/router/control-token`，只向 `http://127.0.0.1:43182/api/quotas/read` 请求 `grok` 额度。查询失败时标出上次记录或显示失败提示，仍可继续对话。
+
 | 操作 | 命令与别名 |
 |---|---|
 | 管理访问权限 | `/permissions`、`/allowed-tools` |
