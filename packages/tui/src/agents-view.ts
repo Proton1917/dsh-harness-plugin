@@ -27,6 +27,7 @@ interface Actions {
   rows(): SessionRow[]
   forward(key: string): void
   commands(query: string): Choice[]
+  isCommand(text: string): boolean
   open(id?: SessionId): Promise<void>
   newSession(input: Prompt, cwd: string): Promise<SessionId>
   reply(id: SessionId, input: Prompt): Promise<void>
@@ -168,7 +169,7 @@ export class AgentsView {
     }
     const choice = this.suggestions()[this.choice]
     if (choice) return this.choose(choice, true)
-    if (this.mode === 'new' && text.startsWith('/')) {
+    if (this.mode === 'new' && this.actions.isCommand(text)) {
       if (text.includes(imagePrefix)) {
         this.hint = '请把图片随对话消息发送'
         return

@@ -763,6 +763,7 @@ class TerminalApp implements Component {
         if (!this.disposed && (this.board || !this.dialogs.active)) this.handleInput(key)
       },
       commands: query => this.commands(query),
+      isCommand: text => !!this.resolveCommand(text),
       open: async target => {
         const root = target ? await this.openSession(target) : this.current
         const child = [...root.children.members.values()].find(c => c.requests.size)
@@ -1313,37 +1314,46 @@ class TerminalApp implements Component {
     return true
   }
 
+  private resolveCommand(text: string) {
+    if (!text.startsWith('/')) return
+    const alias = modeAlias(text.slice(1), this.modes)
+    if (alias) text = '/mode ' + alias.value
+    else if (text === '/模式') text = '/mode'
+    const parsed = parseCommand(text)
+    if (!parsed) return
+    const target = commandAliases.get(parsed.name)
+    const label = '/' + parsed.name
+    let kind: 'local' | 'native' | 'skill'
+    if (parsed.name === initSkill.name) kind = 'skill'
+    else if (target || localCommands.some(c => c.label === label)) kind = 'local'
+    else if (this.ctx.commands.find(this.agent, parsed.name)) kind = 'native'
+    else if (this.skills.some(s => s.label === label)) kind = 'skill'
+    else return
+    return { text, parsed, name: target ?? parsed.name, kind }
+  }
+
   private async submit(input: Prompt, shell: boolean): Promise<void> {
-    let text = input.label
     if (this.display.global.get().autoScroll) this.viewport.scrollToEnd()
-    const typed = text.split(/\s/u, 1)[0]!
-    const target = typed.startsWith('/') ? commandAliases.get(typed.slice(1)) : undefined
-    const local = !!target || localCommands.some(c => c.label !== '/init' && typed === c.label)
-    if (shell || (!input.parts && local)) {
+    const command = this.resolveCommand(input.label)
+    const text = command?.text ?? input.label
+    if (shell || (!input.parts && command?.kind === 'local')) {
       const commands = this.projects.table('commands')
       const { id, seq } = this.agent.session
       const entries = commands.get(id) ?? []
-      if (entries.at(-1)?.label !== text) {
-        this.perform(() => commands.put(id, [...entries, { label: text, time: Date.now(), seq }]))
+      if (entries.at(-1)?.label !== input.label) {
+        this.perform(() => commands.put(id, [...entries, { label: input.label, time: Date.now(), seq }]))
       }
     }
-    if (text === '/exit' || (target === 'exit' && text === typed)) return this.requestExit()
-    const alias = text.startsWith('/') ? modeAlias(text.slice(1), this.modes) : undefined
-    if (alias) text = '/mode ' + alias.value
-    if (text === '/模式') text = '/mode'
-    const parsed = parseCommand(text)
-    const prefix = text.split(/\s/u, 1)[0]
-    const command = text.startsWith('/') ? this.commands().find(c => c.label === prefix) : undefined
-    const init = !shell && parsed?.name === initSkill.name
-    if (init && (this.currentMode === 'chat' || this.currentMode === 'minimal')) {
+    if (command?.name === 'exit' && !command.parsed.rawInput) return this.requestExit()
+    if (command?.name === initSkill.name && (this.currentMode === 'chat' || this.currentMode === 'minimal')) {
       return this.command(text, '当前模式未加载项目技能。请先用 /mode 切换到标准、PTC 或创造模式。')
     }
-    const skill = init || (command && this.skills.includes(command))
-    if (input.parts && (shell || (text.startsWith('/') && !skill))) {
+    if (input.parts && (shell || (command && command.kind !== 'skill'))) {
       this.composer.recall(input)
       return this.composer.flash('请把图片随对话消息发送')
     }
-    if ((!text.startsWith('/') && !shell) || skill) {
+    // 技能和未命中命令的输入都由 DSH 按用户消息处理，保留路径、附件和排队顺序。
+    if (!shell && (!command || command.kind === 'skill')) {
       const owner = this.agent
       if (input.parts && !this.modelInfo?.inputModalities?.includes('image')) {
         this.composer.recall(input)
@@ -1368,9 +1378,9 @@ class TerminalApp implements Component {
     }
     const operation = this.operation = new AbortController()
     try {
-      const arg = parsed?.rawInput.trim()
       if (shell) return this.current.queue.submit(text.slice(1))
-      const name = target ?? parsed?.name
+      const { name, parsed } = command!
+      const arg = parsed.rawInput.trim()
       switch (name) {
         case 'fast':
           return await this.toggleFast(operation.signal, arg)
@@ -1404,7 +1414,7 @@ class TerminalApp implements Component {
         }
         case 'status':
         case 'usage':
-          return await this.settings(parsed?.name === 'stats' ? 'stats' : name, operation.signal)
+          return await this.settings(parsed.name === 'stats' ? 'stats' : name, operation.signal)
         case 'scroll-speed':
         case 'theme':
           return await this.displayPicker(name === 'theme' ? 'theme' : 'speed')
@@ -1591,10 +1601,10 @@ class TerminalApp implements Component {
           else if (this.terminal.columns < 110) return await this.command(text, '请把终端加宽到至少 110 列')
           else await this.diff.refresh(this.cwd)
           return await this.command(text, this.diff.open ? '已显示文件改动' : '已收起文件改动')
+        case 'exit':
+          return await this.command(text, '用法为 /exit')
         default:
-          if (!await this.ctx.commands.execute(this.agent, text, [], operation.signal)) {
-            this.transcript.note('找不到命令 ' + text + '，输入 /help 查看命令', true)
-          }
+          await this.ctx.commands.execute(this.agent, text, [], operation.signal)
       }
     } finally {
       this.operation = undefined
